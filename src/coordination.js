@@ -1,16 +1,35 @@
-import { OWNER_FOR, REUSE, canonical, check, error, safeEngine, now, clip, validSite } from './registry.js';
+import {
+  OWNER_FOR,
+  SITES,
+  REUSE,
+  canonical,
+  check,
+  error,
+  safeEngine,
+  now,
+  clip,
+  validSite,
+} from './registry.js';
 import { one, stmt, run, audit } from './store.js';
 
+const validEngineScope = (engine, scope, allowed) =>
+  OWNER_FOR[scope] === engine && SITES.some((site) => allowed(site, scope));
 const TTL = 120;
 const HEX = /^[0-9a-f]{64}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const open = "phase IN ('reserved','committing','uncertain')";
 const gateSQL = "NOT EXISTS (SELECT 1 FROM gates WHERE name IN ('all',?,?))";
 const gateNames = (site, engine) => ['site:' + site, 'engine:' + engine];
-export async function runner(db, engine, input, t = now()) {
+export async function runner(db, engine, input, t = now(), allowed = () => true) {
   check(safeEngine(engine), 403, 'Unknown engine');
   if (input.action === 'heartbeat') {
     check(['observe', 'guarded'].includes(input.mode));
+    if (input.mode === 'guarded')
+      check(
+        Object.keys(OWNER_FOR).some((scope) => validEngineScope(engine, scope, allowed)),
+        403,
+        'Monitor-only: no guarded scope is enrolled.',
+      );
     const version = clip(input.version, 32);
     check(/^[a-zA-Z0-9.\-_]{1,32}$/.test(version));
     await run(
@@ -24,11 +43,15 @@ export async function runner(db, engine, input, t = now()) {
     return { ok: true, stamp: t };
   }
   check(uuid.test(input.requestId), 400, 'A v4 UUID requestId is required.');
-  if (input.action === 'reserve') return reserve(db, engine, input, t);
+  if (input.action === 'reserve') {
+    check(allowed(input.site, input.scope), 403, 'Monitor-only: this site and scope are not enrolled.');
+    return reserve(db, engine, input, t);
+  }
   const rec = await one(db, 'SELECT * FROM ops WHERE req=? AND engine=?', input.requestId, engine);
   check(rec && input.fence === rec.fence, 409, 'Stale or unknown operation.');
   const { fence, url, domain, scope } = rec;
   if (input.action === 'begin') {
+    check(allowed(domain, scope), 403, 'Monitor-only: this site and scope are not enrolled.');
     check(
       HEX.test(input.currentRevision) && input.currentRevision === rec.revision,
       409,

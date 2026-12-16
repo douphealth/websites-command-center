@@ -15,6 +15,21 @@ The hub does not replace any engine's own safety checks, backups, rate budgets, 
 
 **First deployment:** leave runner credentials unset until all source-side entry points are inventoried. For staging use a separate Pages project and D1 database, no live destinations, and distinct random secrets of at least 32 characters per engine. Set the server-only encrypted `WCC_RUNNER_KEYS` to a JSON object mapping runner IDs to those secrets. Give each process only its own secret, never the owner's key or another runner's key. Never send tokens through URL parameters, public workflows or the dashboard. Rotate a runner key to deny new requests. A previously authorized attempt may still require reconciliation.
 
+**An engine key alone only permits observation.** The optional production setting `WCC_ENROLLMENT` is a separate, explicit list of permitted site and scope pairs, intersected with static ownership. Unset, invalid, missing, wildcard and wrong-owner entries grant nothing. Rechecked at begin; removing a permission does not prevent completion or reconciliation of an already authorized attempt. Use a staging project with no live destination. Example staging-only permissions for the same synthetic race used in QA:
+
+```json
+{"aeo":{"gearuptofit.com":["content"]},"ace":{"gearuptofit.com":["product_boxes"]}}
+```
+
+These settings **do not** install a writer, grant a WordPress password, or verify participation. The enrollment view shows policy, not production coverage. Do not list a production scope until all entry points and the destination guard for that scope have been verified.
+
+### Preserve one authority
+
+- The incumbent ACE/AEO shared-lock system remains authoritative for existing writers. This hub is an additional fail-closed admission check for enrolled clients, never an alternate permission to bypass that system. If both are used, acquire in a fixed order (native lock, then hub guard), abort when either denies or is unknown, and use only the authoritative destination's fence namespace. Never compare unrelated counters as though they shared an epoch. Existing WordPress endpoints do not gain fencing by receiving an extra field.
+- Check [AEO ownership v3](https://github.com/douphealth/aeo-optimization/blob/main/contracts/ownership.yaml) and the read-only `python -m aeo locks-check` report. AEO's `affiliate_rel` maps to ACE's `affiliate_compliance`; keep it off the AEO path, even if AEO runs in observe mode or another scope is enrolled. Do not relabel an affiliate operation as general content. This remains an owner decision outside the hub.
+- Index Engine's PC/hosted D1 lease controls **runner identity**, not shared WordPress write authority. Preserve it and the resource claims separately. Inspection, Bing and IndexNow budgets are distinct. Index Engine alone can obtain these hub grants. Check native ACE submissions and GrowthPilot reciprocal claim support before activating any additional submitter. Do not turn on LinkForge Bing to fill a missing feed.
+- A pause command marked requested, sending or unknown is not a verified pause. A workflow read-back only verifies GitHub's workflow state. It cannot stop a running process, another wake-up trigger or a manual invocation through a different path. An accepted CI retry is not a completed run.
+
 The Node and Python clients are [guard.mjs](../adapters/guard.mjs) and [guard.py](../adapters/guard.py). Both require an exact HTTPS origin, prohibit redirects, time out and fail closed. For an isolated fixture see the two-client race in [control.test.mjs](../test/control.test.mjs), [guard_python.py](../test/guard_python.py) and the [D1 runtime test](../qa/runtime.mjs).
 
 ## Wire contract

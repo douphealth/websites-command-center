@@ -761,6 +761,26 @@ function safety() {
       .join('') +
     '</tbody></table></div></section>' +
     '<section class="panel">' +
+    titleRow('Enrollment', linkButton('settings', 'Setup')) +
+    '<p class="meta">This list is permission to request a reservation, not evidence that a writer is protected. Independent schedules, local jobs, retries, restores and manual saves remain monitor-only here until proven at source.</p>' +
+    data.engines
+      .map((e) => {
+        const granted = (data.grants || []).filter((g) => g.engine === e.id);
+        return (
+          '<details><summary>' +
+          esc(e.name) +
+          ' · ' +
+          (granted.length ? granted.length + ' site / scope permissions' : 'Monitor only') +
+          '</summary>' +
+          (granted.length
+            ? granted.map((g) => keyValue(g.site, esc(g.scope))).join('')
+            : '<p class="meta">No reservation access. Repository status is independent.</p>') +
+          '</details>'
+        );
+      })
+      .join('') +
+    '<p class="callout amber">AEO affiliate_rel overlaps ACE affiliate compliance. Route it to ACE; do not activate two writers. Inspection, Bing and IndexNow are separate quotas owned here by Index Engine.</p></section>' +
+    '<section class="panel">' +
     titleRow('Write ownership') +
     '<p class="meta">All supported WordPress changes to the same post share one reservation, even when the fields differ. GrowthPilot, LinkForge and Hermes are observation-only here.</p><div class="owners">' +
     Object.entries(data.owners)

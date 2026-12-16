@@ -119,6 +119,31 @@ function runners(env) {
     return {};
   }
 }
+// Authentication is not enrollment. A valid key alone permits observation only.
+// Intersect the operator's per-site grant with static ownership; no wildcards.
+function permissions(env) {
+  let grants;
+  try {
+    grants = JSON.parse(env.WCC_ENROLLMENT || '{}');
+  } catch {
+    return [];
+  }
+  const keys = runners(env);
+  return Object.entries(OWNER_FOR).flatMap(([scope, engine]) => {
+    const token = keys[engine];
+    if (
+      typeof token !== 'string' ||
+      token.length < 32 ||
+      token.length > 505 ||
+      [env.WCC_ADMIN_KEY, env.GITHUB_READ_TOKEN, env.WCC_ACTIONS_TOKEN].includes(token) ||
+      Object.values(keys).filter((v) => v === token).length !== 1
+    )
+      return [];
+    return SITES.filter((s) => Array.isArray(grants?.[engine]?.[s]) && grants[engine][s].includes(scope)).map(
+      (site) => ({ site, scope, engine }),
+    );
+  });
+}
 async function dispatch(request, env) {
   const url = new URL(request.url),
     path = url.pathname.slice(5),
@@ -136,7 +161,7 @@ async function dispatch(request, env) {
     check(
       safeEngine(engine) &&
         typeof secret === 'string' &&
-        secret !== env.WCC_ADMIN_KEY &&
+        ![env.WCC_ADMIN_KEY, env.GITHUB_READ_TOKEN, env.WCC_ACTIONS_TOKEN].includes(secret) &&
         Object.values(keys).filter((v) => v === secret).length === 1 &&
         (await sameSecret(request.headers.get('authorization'), 'Bearer ' + secret)) &&
         secret.length >= 32,
@@ -145,7 +170,10 @@ async function dispatch(request, env) {
     );
     await ready(db);
     const input = await bodyOf(request);
-    return reply(await runner(db, engine, input, now()));
+    const enrolled = permissions(env);
+    const allowed = (site, scope) =>
+      enrolled.some((g) => g.engine === engine && g.site === site && g.scope === scope);
+    return reply(await runner(db, engine, input, now(), allowed));
   }
   if (request.method === 'POST')
     check(
@@ -169,6 +197,7 @@ async function dispatch(request, env) {
       sites: SITES,
       core: CORE,
       owners: OWNER_FOR,
+      grants: permissions(env),
       readToken: !!env.GITHUB_READ_TOKEN,
       actions: controlsOn(env),
       ...snapshotData,

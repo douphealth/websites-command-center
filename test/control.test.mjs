@@ -19,7 +19,13 @@ async function setup(t) {
   const DB = localD1();
   t.after(() => DB.close());
   await ready(DB);
-  const env = { DB, WCC_ORIGIN: origin, WCC_ADMIN_KEY: key, WCC_RUNNER_KEYS: JSON.stringify(tokens) };
+  const env = {
+    DB,
+    WCC_ORIGIN: origin,
+    WCC_ADMIN_KEY: key,
+    WCC_RUNNER_KEYS: JSON.stringify(tokens),
+    WCC_ENROLLMENT: JSON.stringify({ aeo: { [site]: ['content'] }, ace: { [site]: ['product_boxes'] } }),
+  };
   const request = async (path, body, headers = {}, url = origin, vars = env) =>
     handle(
       new Request(url + '/api/' + path, {
@@ -268,4 +274,67 @@ test('private review queue snapshots the evidence, deduplicates and requires an 
   const entry = (await snapshot(DB)).tasks[0];
   assert.equal(entry.status, 'completed');
   assert.deepEqual(entry.body.baseline, s.windows[28].current);
+});
+
+test('a runner key alone gives monitor-only access and scope revocation blocks begin, not cleanup', async (t) => {
+  const { env, client } = await setup(t);
+  delete env.WCC_ENROLLMENT;
+  const c = client('aeo'),
+    job = claim();
+  assert.ok((await c.heartbeat('1.0')).ok);
+  await assert.rejects(c.heartbeat('1.0', 'guarded'), failed(403));
+  await assert.rejects(c.call(job), failed(403));
+  env.WCC_ENROLLMENT = '{invalid';
+  await assert.rejects(c.call(job), failed(403));
+  env.WCC_ENROLLMENT = JSON.stringify({ aeo: { [site]: ['*', 'metadata', 'affiliate_compliance'] } });
+  await assert.rejects(c.call(job), failed(403));
+  await assert.rejects(c.call(claim({ scope: 'affiliate_compliance' })), failed(403));
+  env.WCC_ENROLLMENT = JSON.stringify({ aeo: { [site]: ['content'] } });
+  assert.ok((await c.heartbeat('1.0', 'guarded')).ok);
+  const r = await c.call(job);
+  await assert.rejects(c.call(claim({ site: CORE[1], url: 'https://' + CORE[1] + '/guide/' })), failed(403));
+  delete env.WCC_ENROLLMENT;
+  await assert.rejects(c.call(begin(job, r, { site, scope: 'content' })), failed(403));
+  assert.equal((await c.call(begin(job, r, { action: 'finish', outcome: 'aborted' }))).phase, 'aborted');
+});
+test('AEO affiliate_rel cannot shadow ACE ownership; any competing post-body writer is held', async (t) => {
+  const { DB } = await setup(t);
+  const conflicting = claim({ scope: 'affiliate_rel' }),
+    commercial = claim({ scope: 'affiliate_compliance' });
+  const results = await Promise.allSettled([runner(DB, 'aeo', conflicting), runner(DB, 'ace', commercial)]);
+  assert.equal(results[0].reason.status, 403);
+  assert.ok(results[1].value.ok);
+  await assert.rejects(runner(DB, 'aeo', claim({ scope: 'affiliate_compliance' })), failed(403));
+  await assert.rejects(runner(DB, 'aeo', claim({ scope: 'content', url: url + 'alias' })), failed(409));
+});
+test('IndexNow, inspection and Bing are independent, with no sibling fallback authority', async (t) => {
+  const { DB } = await setup(t);
+  for (const scope of ['inspect', 'indexnow', 'bing']) {
+    for (const engine of ['growth', 'links', 'ace', 'aeo', 'hermes'])
+      await assert.rejects(runner(DB, engine, claim({ scope })), failed(403));
+    assert.ok((await runner(DB, 'index', claim({ scope }))).ok);
+    await assert.rejects(runner(DB, 'index', claim({ scope, url: url + '?utm_source=repeat' })), failed(409));
+  }
+  assert.equal((await snapshot(DB)).ops.length, 3);
+});
+test('a competing edit between begin and the actual save must fail at the destination', async (t) => {
+  const { DB, client } = await setup(t);
+  let value = revision,
+    applied = 0;
+  const options = {
+    site,
+    scope: 'content',
+    read: async () => ({ postId: 10, url, revision: value }),
+    record: async () => {},
+    compareAndSet: async ({ expected }) => {
+      value = 'e'.repeat(64); // a separate non-participating writer
+      if (value !== expected.revision) throw Error('Destination CAS refused');
+      value = proof;
+      applied++;
+    },
+    verify: async () => proof,
+  };
+  await assert.rejects(client('aeo').conditional(options), /CAS refused/);
+  assert.equal(applied, 0);
+  assert.equal((await snapshot(DB)).ops[0].phase, 'uncertain');
 });

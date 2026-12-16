@@ -26,7 +26,15 @@ const mf = new Miniflare(
         script: bundle.outputFiles[0].text,
         compatibilityDate: '2025-11-05',
         d1Databases: ['DB'],
-        bindings: { WCC_ORIGIN: origin, WCC_ADMIN_KEY: key, WCC_RUNNER_KEYS: JSON.stringify(keys) },
+        bindings: {
+          WCC_ORIGIN: origin,
+          WCC_ADMIN_KEY: key,
+          WCC_RUNNER_KEYS: JSON.stringify(keys),
+          WCC_ENROLLMENT: JSON.stringify({
+            aeo: { 'gearuptofit.com': ['content'] },
+            ace: { 'gearuptofit.com': ['product_boxes'] },
+          }),
+        },
       },
     ],
   }),
