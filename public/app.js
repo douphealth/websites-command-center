@@ -129,6 +129,9 @@ async function request(path, body) {
     .json()
     .catch(() => ({ error: 'Pages Functions are unavailable. Check your build and bindings.' }));
   if (r.status === 401 && path !== 'login') lock();
+  if (result.code === 'D1_DAILY_QUOTA_EXCEEDED' && Number.isFinite(Date.parse(result.retryAt))) {
+    throw new Error(result.error + ' Try again after ' + stamp(result.retryAt) + ' (your local time).');
+  }
   if (!r.ok || result.error) throw new Error(result.error || 'Request failed.');
   return result;
 }

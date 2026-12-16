@@ -230,10 +230,31 @@ async function dispatch(request, env) {
       error(404, 'Unknown API operation.');
   }
 }
+const DAILY_D1_LIMIT = /\bexceeded D1['’]s free[ -]tier daily row (?:read|write) limit\b/i;
+function isDailyD1Limit(error) {
+  // D1 binds provider messages in nested causes in some runtimes. Do not copy
+  // raw errors, query text, database identifiers, or credentials into the UI.
+  for (let depth = 0, e = error; e && depth < 5; depth++, e = e.cause) {
+    if (typeof e.message === 'string' && DAILY_D1_LIMIT.test(e.message)) return true;
+  }
+  return false;
+}
 export async function handle(request, env) {
   try {
     return await dispatch(request, env);
   } catch (e) {
+    if (isDailyD1Limit(e)) {
+      const reset = new Date((Math.floor(Date.now() / 86400000) + 1) * 86400000);
+      return reply(
+        {
+          error: 'Cloudflare reached its account-wide daily database limit. This is not a sign-in key error.',
+          code: 'D1_DAILY_QUOTA_EXCEEDED',
+          retryAt: reset.toISOString(),
+        },
+        503,
+        { 'Retry-After': reset.toUTCString() },
+      );
+    }
     return reply(
       { error: e.status ? e.message : 'Request could not be completed. Check the D1 binding and logs.' },
       e.status || 500,

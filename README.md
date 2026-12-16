@@ -29,6 +29,8 @@ A private, single-owner dashboard for six separate website systems. Built for **
 
 Optional pre-login verification: `node scripts/check-deployment.mjs https://YOUR-ACTUAL-HOST` checks the HTML, CSP, declared bindings and a 401 for private data. It does **not** prove GitHub, D1 writes or external runners. If Cloudflare Access protects the site, run the equivalent checks in an authorized browser; do not remove Access to make this script pass.
 
+**D1 quota:** `/api/setup` verifies that the settings are present; it does not run a D1 query. If the account reaches a Workers Free daily D1 read or write limit, dashboard requests that need storage return 503 with the reset time. The limit is shared across the account and resets at midnight UTC. A new database, key rotation, or redeploy does not reset the quota. Sign-in remains closed until D1 is available. See [Cloudflare's quota enforcement notice](https://developers.cloudflare.com/changelog/post/2026-09-01-d1-free-tier-limit-enforcement/).
+
 ### GitHub credentials and safe remote management
 
 The six configured repositories are read from their public GitHub endpoints. Public API limits are shared. For reliable syncing set a fine-grained **GITHUB_READ_TOKEN** secret, restricted to these six repositories with read-only **Contents**, **Actions**, **Pull requests** and metadata. No admin, secrets, workflow-file write or repository write permissions are needed. Public report files use GitHub's raw content service pinned to a commit and never receive the token. If reports become private, raw reads fail closed and need a private-source adapter; do not make a private repository public to restore this feed.
