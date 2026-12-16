@@ -1,0 +1,99 @@
+// Synthetic private rehearsal data. Never imported by the Pages app or written to dist.
+import { ALL, CORE, SITES, now } from '../src/registry.js';
+import { ready, run } from '../src/store.js';
+import { summary, dateAt } from '../src/signals.js';
+export async function seed(db, t = now()) {
+  await ready(db);
+  const end = dateAt(new Date(t * 1000).toISOString(), -2),
+    start = dateAt(end, -27),
+    stamp = new Date((t - 600) * 1000).toISOString();
+  const save = (k, value) =>
+    run(db, 'INSERT INTO source(k,stamp,body) VALUES(?,?,?)', k, t, JSON.stringify(value));
+  const ref = 'd'.repeat(40);
+  for (const e of ALL) {
+    const report =
+      e.id === 'links'
+        ? {
+            stamp,
+            published: 23,
+            lost: 3,
+            ready: 5,
+            sites: Object.fromEntries(
+              SITES.map((s, i) => [
+                s,
+                { fresh: 18 - (i % 7), known: 82 + i, live: i % 3, lost: i % 7 === 0 ? 1 : 0, eligible: 12 },
+              ]),
+            ),
+          }
+        : e.id === 'ace'
+          ? { stamp, breaker: false, revenue: {} }
+          : e.id === 'aeo'
+            ? { stamp, label: 'ok', n: 63 }
+            : null;
+    const ci = {
+      id: 1,
+      state: e.id === 'hermes' ? 'failure' : 'success',
+      head: ref,
+      date: stamp,
+      event: 'push',
+      attempt: 1,
+    };
+    await save(e.id, {
+      head: ref,
+      committed: stamp,
+      ci,
+      report,
+      jobs: e.jobs.map((file) => ({ file, state: 'active', last: ci })),
+      pulls: [],
+    });
+  }
+  for (const [i, site] of CORE.entries()) {
+    const url = 'https://' + site + '/demo-guide/',
+      thin = i % 4 === 0;
+    const daily =
+      'date,clicks,impressions,position\n' +
+      Array.from({ length: 56 }, (_, n) => {
+        const n1 = Math.round(
+          85 + 1.5 * n + Math.sin(n * 0.8) * 32 + Math.cos(i * 0.5 + n * 0.4) * 14 + i * 6,
+        );
+        return [
+          dateAt(end, n - 55),
+          Math.max(1, Math.floor((n1 + i * 3) / 25 + Math.cos(n * 0.65))),
+          n1,
+          (19 - i - n / 11).toFixed(2),
+        ].join(',');
+      }).join('\n');
+    const data = {
+      queries: 'page,query,clicks,impressions,position\n' + url + ',demonstration query,2,83,8.4',
+      meta: { gsc: { start, end, property: 'sc-domain:' + site } },
+      daily,
+      pages: 'page,clicks,impressions,position\n' + url + ',2,530,7.53',
+      index: {
+        inspected: end,
+        source: 'synthetic',
+        total: 120 + i * 4,
+        indexed: thin ? 18 : 93,
+        counts: { unknown: 4, crawled: 8 },
+        pages: [{ url, bucket: thin ? 'unknown' : 'indexed', inspected: end }],
+      },
+      geo: {
+        site,
+        updated: end,
+        sources: { ga4: { status: 'ok', stale: false, start, end } },
+        ai_visibility: { period: { start, end }, sessions: i === 5 ? 0 : i + 3 },
+      },
+      overlap: {
+        domain: site,
+        day: end,
+        siblings: {},
+        overlaps: {
+          window_days: 7,
+          inspected_by_both_7d: i + 1,
+          posts_edited_by_both_3d: i === 0 ? 2 : 0,
+          submitted_by_both: 0,
+        },
+      },
+    };
+    await save(site, { ...summary(data, site, t), ref });
+  }
+}

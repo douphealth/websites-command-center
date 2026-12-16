@@ -10,3 +10,7 @@ reports/
 *.log
 *.pem
 .DS_Store
+__pycache__/
+*.pyc
+qa/*.png
+qa/test-results/

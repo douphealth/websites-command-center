@@ -1,0 +1,87 @@
+# Websites Command Center
+
+A private, single-owner dashboard for six separate website systems. Built for **Cloudflare Pages + Pages Functions + one D1 database**. No production npm dependencies, frontend API keys, model subscriptions, WordPress passwords or scheduled writes.
+
+| Workspace | What you can do |
+| --- | --- |
+| Overview | Compare 7/28-day Google search windows, inspect coverage and AI referral sessions, see the next three decisions across different sites. |
+| Websites | Sort and filter 22 registered domains. Inspect page/query matches, indexation, AI referrals vs citations, backlinks, revenue-feed state, and revision-pinned sources. Nine core properties have search adapters. The other 13 are LinkForge-only. |
+| Engines | Inspect GitHub main commits, latest main CI and its actual commit, open PRs, selected workflow states, application reports and runner heartbeats. Open native consoles. Optional, narrowly scoped remote actions are below. |
+| Coordination | See reported overlaps, partner heartbeats and active reservations. Pause new reservations globally, per website or per engine. Reconcile uncertain effects with read-back evidence. |
+| Review queue | Save an evidence-backed suggestion with its baseline. One open review per URL. Start, dismiss or record completed work without publishing a change. |
+| Activity | Review and export the latest 120 events. No outbound automation runs on viewing a page. |
+
+**Boundary:** this is not a replacement WordPress publisher. Existing external schedulers keep their current behavior. A reservation only protects a participant that actually calls the protocol and enforces a conditional write at its destination. Keep one live writer per shared resource until onboarding passes. See [runner integration](docs/coordination.md).
+
+## Deploy on Cloudflare Pages
+
+1. In Workers & Pages, create a **Pages** project from this GitHub repository. Production branch: **main**. Framework: **None**. Root: leave blank (repository root). Build command: **npm run build**. Output directory: **dist**. Select Node 24 (the repository also sets `.node-version`). Keep the root `functions/` directory in the checkout. Dragging only the static folder into Pages will omit the API.
+2. Create a **new, empty D1 database**, e.g. `websites-command-center`. In the Pages project's production bindings add a D1 database named **DB** pointing to it. Do not bind a database already used by another app. Use a single production primary; don't enable read replication for this database.
+3. Set these **production-only** values under Settings → Variables and Secrets. Do not put keys in your repository. An initial build without configuration displays a locked setup screen, never a public demo.
+
+   | Name | Type | Value |
+   | --- | --- | --- |
+   | `WCC_ORIGIN` | Plain variable | Exact final HTTPS origin, e.g. `https://websites-command-center.pages.dev` **only if this is the hostname assigned to your project**. No path or trailing slash. Other aliases and previews stay locked. |
+   | `WCC_ADMIN_KEY` | Encrypted secret | Unique, password-manager generated owner secret, 32–512 characters. Store it privately. Use this same key to sign in. |
+
+4. Redeploy after setting bindings and secrets. D1 initializes its tables on the first sign-in attempt; no manual migration is required. `npm run schema --silent` prints the SQL for inspection. Use a recent Pages Functions compatibility date. No Node compatibility flag is needed.
+5. Check the real URL, sign in, and let the first source sync finish. Inspect **Overview → Coverage** and **Engines**. The first run should show the six repositories and report dates or explicit source errors. **0 runners reporting is expected until the clients are installed**, not a failed dashboard deployment.
+
+Optional pre-login verification: `node scripts/check-deployment.mjs https://YOUR-ACTUAL-HOST` checks the HTML, CSP, declared bindings and a 401 for private data. It does **not** prove GitHub, D1 writes or external runners. If Cloudflare Access protects the site, run the equivalent checks in an authorized browser; do not remove Access to make this script pass.
+
+### GitHub credentials and safe remote management
+
+The six configured repositories are read from their public GitHub endpoints. Public API limits are shared. For reliable syncing set a fine-grained **GITHUB_READ_TOKEN** secret, restricted to these six repositories with read-only **Contents**, **Actions**, **Pull requests** and metadata. No admin, secrets, workflow-file write or repository write permissions are needed. Public report files use GitHub's raw content service pinned to a commit and never receive the token. If reports become private, raw reads fail closed and need a private-source adapter; do not make a private repository public to restore this feed.
+
+Default mode has **zero GitHub mutations**. To permit the controls below, set both **WCC_ENABLE_ACTIONS** to exactly `yes` and **WCC_ACTIONS_TOKEN** to a *different*, encrypted, fine-grained token with only **Actions: read/write** and required metadata for those repositories. Keep the read token as well. Limit both tokens to the shortest necessary lifetime. Removing the write token and redeploying turns off these controls.
+
+- **Pause** a registered workflow, not an arbitrary workflow. Disabling affects all triggers on that workflow, not work already running. Paired wake-up jobs must be reviewed separately.
+- **Resume** only a workflow whose disable command this hub previously verified. Normal schedules, including scheduled external effects under that source engine's policy, can return. Always inspect its current code first.
+- **Retry failed CI jobs** only for the registered CI file's latest failed push on the current main commit. A retry consumes GitHub Actions minutes. Accepted is not passed.
+- A server-side preview pins the head, workflow ID and state for 90 seconds. A session-bound, single-use, typed confirmation, second GitHub read and D1 command claim are required. The hub checks the resulting workflow state when possible. A lost response requires reconciliation, never an automatic retry. No direct dispatch, merge, content publishing, link outreach or arbitrary shell endpoint exists.
+
+### Engine inventory
+
+| Engine | Data / control surface |
+| --- | --- |
+| [Index Engine](https://github.com/douphealth/index-engine) | Main, CI, PRs, hosted runner workflow. A local Windows schedule remains separate. |
+| [AEO Optimization](https://github.com/douphealth/aeo-optimization) | Search Console, inspected URLs, GEO, sibling overlap and run reports; autopilot and tick workflows. |
+| [Amazon Optimization](https://github.com/douphealth/amazon-optimization) | Circuit breaker and revenue-feed state; weekly audit and daily boxes workflows. No raw earnings imported. |
+| [Backlink Command Center](https://github.com/douphealth/backlink-command-center) | Selected LinkForge counts, website coverage, lost/live links and two scheduler files. No contact vault or recipients imported. |
+| [GrowthPilot AI](https://github.com/douphealth/growthpilot-ai) | Main, CI, PRs, native console and optional heartbeat. Its own application controls its runtime. |
+| [Hermes Control Plane](https://github.com/douphealth/alexios-hermes-control-plane) | Main, CI, PRs and optional heartbeat. Temporal, deployment and owner approvals remain separate. |
+
+View status and operational evidence separately. A green CI badge does not prove a deployment or a working runner. The allowlist is in [src/registry.js](src/registry.js), not browser-supplied. Data sources are refreshed by **Sync data**, not a secret recurring job. The UI refreshes existing private state while visible. Metadata caches for 15 minutes; website reports for one hour. Public quotas may require an authenticated read token. [Measurement rules](docs/evidence.md).
+
+## Run locally
+
+Node 24. No production package installation or database server is needed.
+
+```sh
+npm run check
+npm run demo
+```
+
+Open the loopback address in the console and use the randomly generated **local** key. The demo has synthetic data and no GitHub writes. `npm start` instead exercises the real GitHub **read** path with an ephemeral SQLite database and no production credentials. Stop the process to discard the local state. Demo files are excluded from the Pages output. Never expose the local preview server.
+
+### Rehearsal and regression checks
+
+```sh
+npm run check
+python3 -B test/guard_python.py
+npm --prefix qa ci
+npm --prefix qa run runtime
+cd qa
+npx playwright install chromium
+npm run browser
+```
+
+The optional QA tools are isolated in `qa/` so normal builds do not download Playwright or a Workers runtime. Browser tests also accept the path of a local Chromium executable in `CHROMIUM`. The runtime test bundles the actual Pages handler and runs a synthetic 10-way claim and 5-way begin race in workerd with D1. Browser QA drives the demo at 1440, 768, 390 and 320 px and checks sign-in, filters, decisions, holds, theme, navigation and sign-out. No production credentials, messages, paid model calls, index submissions or live writes are used.
+
+## Operations and privacy
+
+- This repository contains **code, not private analytics snapshots**. The public shell does not fetch reports before authentication. Logged-in data is private/no-store. Use an extra Cloudflare Access policy where possible. If Access also protects runner routes, provision service authentication independently; never weaken the owner policy. Owner sessions use an eight-hour Secure, HttpOnly, SameSite=Strict cookie. Rotate the admin key and redeploy to invalidate existing sessions.
+- Bind **WCC_RUNNER_KEYS** only after reviewing [the protocol](docs/coordination.md). Keep preview builds isolated from production credentials, databases and callbacks. Restrict changes to main, review dependencies and deploy from trusted commits. No stakeholder should paste credentials into notes.
+- D1 holds selected snapshots, short-lived sessions, gates, decisions, durable operation identities, recovery records and audit data. History older than 180 days is pruned on sign-in; active work, operation identities and decisions aren't silently deleted. Protect exports and monitor D1 size. Use D1 restore points before future migrations. Do not restore an old reservation database while any runner can write.
+- Rollback: stop all participating writers, resolve ambiguous effects against the actual destination, then roll back the Pages deployment to a compatible commit. Removing a binding locks the API; it does not stop independent jobs. Do not use database deletion as a rollback.
+- References: [Pages bindings](https://developers.cloudflare.com/pages/functions/bindings/), [Pages Functions routing](https://developers.cloudflare.com/pages/functions/routing/), [D1 batch semantics](https://developers.cloudflare.com/d1/worker-api/d1-database/), [GitHub workflow controls](https://docs.github.com/en/rest/actions/workflows), [GitHub workflow runs](https://docs.github.com/en/rest/actions/workflow-runs).

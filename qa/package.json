@@ -1,0 +1,16 @@
+{
+  "name": "wcc-local-rehearsal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "runtime": "node runtime.mjs",
+    "browser": "node browser.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.0",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261210.0"
+  }
+}

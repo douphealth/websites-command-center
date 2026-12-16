@@ -1,0 +1,17 @@
+{
+  "name": "websites-command-center",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "start": "node scripts/dev.mjs",
+    "demo": "node scripts/dev.mjs --demo",
+    "check": "npm test && npm run build",
+    "schema": "node scripts/schema.mjs"
+  }
+}

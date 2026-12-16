@@ -1,0 +1,1472 @@
+import {
+  icon,
+  esc,
+  fmt,
+  pct,
+  num,
+  date,
+  stamp,
+  now,
+  fresh,
+  badge,
+  external,
+  tag,
+  empty,
+  btn,
+  linkButton,
+  change,
+  collective,
+  trend,
+} from './view.js';
+const $ = (s) => document.querySelector(s);
+const PAGES = {
+  overview: ['Overview', 'grid'],
+  sites: ['Websites', 'globe'],
+  engines: ['Engines', 'layers'],
+  safety: ['Coordination', 'shield'],
+  queue: ['Review queue', 'check'],
+  log: ['Activity', 'history'],
+};
+const title = {
+  overview: 'Portfolio overview',
+  sites: 'Website performance',
+  engines: 'Engine control',
+  safety: 'Coordination',
+  queue: 'Review queue',
+  log: 'Activity log',
+};
+let data = null,
+  page = 'overview',
+  span = 28,
+  metric = 'clicks',
+  syncing = false,
+  filter = '',
+  filterStatus = 'all',
+  sortKey = 'impressions',
+  openType = '',
+  openId = '',
+  ticket = null,
+  timer;
+const drawer = $('#drawer');
+const domain = (d) => '<span class="domain">' + esc(d) + '</span>';
+const registry = (id) => data.engines.find((e) => e.id === id);
+const src = (k) => data.sources[k] || {};
+const val = (k) => src(k).value;
+const linkData = (s) => val('links')?.report?.sites?.[s];
+const gated = (k) => data.gates.some((g) => g.name === k);
+const iconFor = {
+  index: 'globe',
+  aeo: 'spark',
+  ace: 'trend',
+  links: 'external',
+  growth: 'activity',
+  hermes: 'layers',
+};
+const ownerName = (id) => registry(id)?.name || id;
+const engineIcon = (id) => '<span class="tile ' + id + '">' + icon(iconFor[id], 19) + '</span>';
+const sourceLink = (engine, file, ref = 'main', label = 'Source') =>
+  external(registry(engine).github + '/blob/' + ref + '/' + file, label);
+const titleRow = (name, action = '') =>
+  '<div class="panel-top"><h2>' + esc(name) + '</h2>' + action + '</div>';
+const keyValue = (label, value) =>
+  '<div class="kv"><span>' + esc(label) + '</span><b>' + value + '</b></div>';
+const rawTime = () => Math.max(0, ...Object.values(data.sources).map((s) => s.stamp));
+const activeTasks = () => data.tasks.filter((t) => ['queued', 'reviewing'].includes(t.status));
+function opportunities(site) {
+  const found = [];
+  const urls = new Set(activeTasks().map((t) => t.url));
+  for (const s of site ? [site] : data.core) {
+    const state = src(s);
+    if (!state.value || state.problem || state.stamp <= now() - 86400) continue;
+    for (const o of state.value.opportunities || []) {
+      if (!fresh(o.date) || data.tasks.some((t) => t.body.key === o.key && t.body.date === o.date)) continue;
+      found.push({ ...o, site: s });
+    }
+  }
+  return found
+    .sort((a, b) => b.score - a.score || a.site.localeCompare(b.site))
+    .filter((o) => {
+      if (urls.has(o.url)) return false;
+      urls.add(o.url);
+      return true;
+    });
+}
+function toast(message) {
+  clearTimeout(timer);
+  $('#toast').textContent = message;
+  $('#toast').hidden = false;
+  timer = setTimeout(() => ($('#toast').hidden = true), 5600);
+}
+function lock() {
+  data = null;
+  close();
+  $('#rail').classList.remove('open');
+  $('#menu').setAttribute('aria-expanded', 'false');
+  $('#toast').hidden = true;
+  $('#main').replaceChildren();
+  $('#detail').replaceChildren();
+  $('#shell').hidden = true;
+  $('#login').hidden = false;
+  $('#auth').hidden = false;
+  $('#lock-text').textContent = 'Use your private owner key to view the workspace.';
+  $('#key').value = '';
+  $('#auth-error').textContent = '';
+  $('#key').focus();
+}
+async function request(path, body) {
+  const r = await fetch(
+    '/api/' + path,
+    body === undefined
+      ? { cache: 'no-store' }
+      : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-WCC-Request': 'owner' },
+          body: JSON.stringify(body),
+          cache: 'no-store',
+        },
+  );
+  const result = await r
+    .json()
+    .catch(() => ({ error: 'Pages Functions are unavailable. Check your build and bindings.' }));
+  if (r.status === 401 && path !== 'login') lock();
+  if (!r.ok || result.error) throw new Error(result.error || 'Request failed.');
+  return result;
+}
+async function reload() {
+  const state = await request('state');
+  data = state;
+  $('#login').hidden = true;
+  $('#shell').hidden = false;
+  page = Object.hasOwn(PAGES, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+  render();
+}
+async function bootstrap() {
+  $('#seal').innerHTML = icon('lock', 26);
+  $('#menu').innerHTML = icon('menu');
+  $('#quick').innerHTML = icon('search') + '<span>Find</span><kbd>/</kbd>';
+  $('#logout').innerHTML = icon('lock') + 'Sign out';
+  try {
+    const setup = await request('setup');
+    if (!setup.ready) {
+      $('#lock-title').textContent = 'Finish secure setup';
+      $('#lock-text').textContent = 'This site is locked until the Pages project has these settings:';
+      $('#setup').innerHTML =
+        setup.missing.map((s) => '<code>' + esc(s) + '</code>').join(' ') +
+        '<p>Set them on the production project, then redeploy. Previews stay locked.</p>' +
+        external(
+          'https://github.com/douphealth/websites-command-center#deploy-on-cloudflare-pages',
+          'Deployment guide',
+        );
+      return;
+    }
+    await reload();
+    if (!rawTime()) await sync();
+  } catch (e) {
+    if ($('#auth').hidden) $('#auth-error').textContent = e.message;
+  }
+}
+$('#auth').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  try {
+    const key = $('#key').value;
+    $('#key').value = '';
+    await request('login', { key });
+    await reload();
+    $('#main').focus({ preventScroll: true });
+    if (!rawTime()) await sync();
+  } catch (e) {
+    $('#auth-error').textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+async function sync(only) {
+  if (syncing || !data) return;
+  syncing = true;
+  let done = 0,
+    failed = 0,
+    cached = 0;
+  const keys = only ? [only] : [...data.engines.map((e) => e.id), ...data.core];
+  const indicate = () => {
+    $('#sync').disabled = true;
+    $('#sync').innerHTML = icon('sync', 16) + ' ' + done + ' / ' + keys.length;
+  };
+  indicate();
+  async function collect(key) {
+    try {
+      const r = await request('sync', { key });
+      if (r.status === 'unavailable') failed++;
+      if (r.status === 'cached') cached++;
+    } catch {
+      failed++;
+    } finally {
+      done++;
+      indicate();
+    }
+  }
+  try {
+    // One pinned main revision is shared by the search report readers.
+    if (!only) {
+      keys.unshift(...keys.splice(keys.indexOf('aeo'), 1));
+      await collect('aeo');
+    }
+    let index = only ? 0 : 1;
+    async function worker() {
+      while (data && index < keys.length) await collect(keys[index++]);
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    if (data) {
+      await reload();
+      toast(
+        failed
+          ? failed + ' sources unavailable. Last good observations are marked.'
+          : cached === keys.length
+            ? 'Sources still fresh. Engines refresh every 15 min; reports hourly.'
+            : 'Sync complete. Check coverage and report dates.',
+      );
+    }
+  } finally {
+    syncing = false;
+    $('#sync').disabled = false;
+    $('#sync').innerHTML = icon('sync', 16) + ' Sync data';
+  }
+}
+function render() {
+  if (!data) return;
+  const tasks = activeTasks().length;
+  $('#nav').innerHTML = Object.entries(PAGES)
+    .map(
+      ([key, [name, glyph]]) =>
+        '<a class="nav ' +
+        (key === page ? 'active' : '') +
+        '" href="#' +
+        key +
+        '" ' +
+        (key === page ? 'aria-current="page"' : '') +
+        '>' +
+        icon(glyph) +
+        name +
+        (key === 'queue' && tasks ? '<i>' + tasks + '</i>' : '') +
+        '</a>',
+    )
+    .join('');
+  $('#theme').innerHTML =
+    document.documentElement.dataset.theme === 'dark'
+      ? icon('sun') + 'Light theme'
+      : icon('moon') + 'Dark theme';
+  $('#crumb').textContent = PAGES[page][0];
+  const last = rawTime();
+  $('#sync-status').textContent = last ? 'Synced ' + stamp(last) : 'No sync yet';
+  if (!syncing) $('#sync').innerHTML = icon('sync', 16) + ' Sync data';
+  const recent = data.runners.filter((r) => r.stamp > now() - 900).length;
+  $('#rail-state').innerHTML =
+    '<div class="rail-note">' +
+    icon('shield', 16) +
+    ' Coordination</div><b>' +
+    recent +
+    ' of ' +
+    data.engines.length +
+    ' runners reporting</b><div class="segments">' +
+    data.engines.map((_, i) => '<i class="' + (i < recent ? 'on' : '') + '"></i>').join('') +
+    '</div><small>' +
+    (gated('all') ? 'New reservations paused' : 'Heartbeat ≠ enforced writes') +
+    '</small>';
+  const issues = Object.values(data.sources).filter((r) => r.problem).length;
+  const subtitle = {
+    overview: 'Search demand, engine status and the next decisions to make.',
+    sites: 'Search Console windows, inspection coverage and LinkForge observations.',
+    engines: 'Check code, schedules and runtime evidence separately.',
+    safety: 'One owner per capability. One active writer per resolved post.',
+    queue: 'Record review decisions without triggering a live site change.',
+    log: 'Owner decisions, GitHub actions and participating runner events.',
+  };
+  $('#main').innerHTML =
+    (data.demo
+      ? '<div class="callout amber">Isolated demo · all numbers are simulated · external writes disabled</div>'
+      : '') +
+    (gated('all')
+      ? '<div class="callout amber">New hub reservations are paused. Work already started and independent jobs may still run.</div>'
+      : '') +
+    (issues
+      ? '<div class="callout amber">' +
+        issues +
+        ' source checks failed. Cached values are excluded from current totals. ' +
+        linkButton('issues', 'Inspect') +
+        '</div>'
+      : '') +
+    '<div class="headline"><div><h1>' +
+    title[page] +
+    '</h1><p>' +
+    subtitle[page] +
+    '</p></div>' +
+    (['overview', 'sites'].includes(page)
+      ? '<div class="seg" aria-label="Search comparison window">' +
+        [7, 28]
+          .map(
+            (n) =>
+              '<button data-act="span" data-value="' +
+              n +
+              '" aria-pressed="' +
+              (span === n) +
+              '">' +
+              n +
+              ' days</button>',
+          )
+          .join('') +
+        '</div>'
+      : '') +
+    '</div>' +
+    { overview, sites, engines, safety, queue, log }[page]();
+}
+function kpi(label, n, glyph, sub) {
+  return (
+    '<div class="kpi"><div class="eyeblock">' +
+    esc(label) +
+    icon(glyph, 17) +
+    '</div><strong>' +
+    n +
+    '</strong><div>' +
+    sub +
+    '</div></div>'
+  );
+}
+function overview() {
+  const m = collective(data.sources, data.core, span);
+  const candidates = opportunities(),
+    used = new Set();
+  const top = candidates
+    .filter((o) => {
+      if (used.has(o.site)) return false;
+      used.add(o.site);
+      return true;
+    })
+    .slice(0, 3);
+  const alerts = data.engines.filter(
+    (e) => !src(e.id).problem && src(e.id).stamp >= now() - 3600 && val(e.id)?.ci?.state === 'failure',
+  );
+  const attention = data.ops.filter(
+    (o) => o.phase === 'uncertain' || (o.phase === 'committing' && o.lease_until <= now()),
+  );
+  return (
+    '<section class="kpis">' +
+    kpi('Organic clicks', fmt(m.clicks), 'point', change(m.clicks, m.priorClicks)) +
+    kpi('Impressions', fmt(m.impressions), 'trend', change(m.impressions, m.priorImpressions)) +
+    kpi(
+      'Indexed / inspected',
+      fmt(m.indexed) + '<small> / ' + fmt(m.total) + '</small>',
+      'globe',
+      '<small>' + m.coverage + ' sites · not whole-site counts</small>',
+    ) +
+    kpi(
+      'AI referrals',
+      fmt(m.referrals),
+      'spark',
+      '<small>28 days · ' + m.aiCount + ' sites · not citations</small>',
+    ) +
+    '</section>' +
+    '<div class="two"><section class="panel">' +
+    titleRow(
+      'Search trend',
+      '<div class="seg compact">' +
+        ['clicks', 'impressions']
+          .map(
+            (k) =>
+              '<button data-act="metric" data-value="' +
+              k +
+              '" aria-pressed="' +
+              (k === metric) +
+              '">' +
+              k +
+              '</button>',
+          )
+          .join('') +
+        '</div>',
+    ) +
+    '<p class="meta">' +
+    (m.n ? date(m.series[0].d) + ' – ' + date(m.end, true) + ' · ' : '') +
+    m.n +
+    ' / ' +
+    data.core.length +
+    ' core sites · ' +
+    linkButton('coverage', 'Coverage') +
+    '</p>' +
+    trend(m.series, m.prior, metric) +
+    '<div class="legend"><span>Current</span>' +
+    (m.prior.length
+      ? '<span>Previous ' + span + ' days</span>'
+      : '<small>Comparable prior unavailable</small>') +
+    '</div>' +
+    (m.n
+      ? '<details><summary>Daily data table</summary><div class="scroll"><table><thead><tr><th>Date</th><th>Clicks</th><th>Impressions</th></tr></thead><tbody>' +
+        m.series
+          .map(
+            (d) =>
+              '<tr><td>' +
+              date(d.d) +
+              '</td><td>' +
+              fmt(d.clicks) +
+              '</td><td>' +
+              fmt(d.impressions) +
+              '</td></tr>',
+          )
+          .join('') +
+        '</tbody></table></div></details>'
+      : '') +
+    '</section><section class="panel">' +
+    titleRow('Engine pulse', linkButton('goto', 'All engines', 'engines')) +
+    '<p class="meta">Latest main CI · not a runtime health check</p><div class="engine-list">' +
+    data.engines
+      .map(
+        (e) =>
+          '<button class="engine-line" data-act="engine" data-value="' +
+          e.id +
+          '">' +
+          engineIcon(e.id) +
+          '<b>' +
+          e.name +
+          '</b>' +
+          ciBadge(e.id) +
+          icon('next', 14) +
+          '</button>',
+      )
+      .join('') +
+    '</div></section></div>' +
+    (alerts.length || attention.length
+      ? '<div class="callout amber">' +
+        icon('warn', 17) +
+        '<span>' +
+        [
+          alerts.length ? alerts.length + ' failed CI run(s) to inspect' : '',
+          attention.length ? attention.length + ' operation(s) to reconcile' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') +
+        '</span>' +
+        linkButton('goto', 'Review', attention.length ? 'safety' : 'engines') +
+        '</div>'
+      : '') +
+    '<section class="panel"><div class="panel-top"><h2>Next decisions</h2>' +
+    linkButton('goto', 'Review queue', 'queue') +
+    '</div><p class="meta">One priority per site. Evidence is dated; recommendations are not forecasts.</p>' +
+    (top.length
+      ? '<div class="ideas">' + top.map(idea).join('') + '</div>'
+      : empty('No unreviewed suggestions', 'Incomplete, stale or already-queued evidence is not ranked.')) +
+    '</section>' +
+    '<section class="panel">' +
+    titleRow('Websites', linkButton('goto', 'See all ' + data.sites.length, 'sites')) +
+    table(siteRows(data.core).slice(0, 5)) +
+    '</section>'
+  );
+}
+function ciBadge(k) {
+  if (src(k).problem) return badge('Unavailable', 'warn');
+  if (!val(k)) return badge('Not synced');
+  if (src(k).stamp < now() - 3600) return badge('Cached');
+  return tag(val(k).ci?.state);
+}
+function idea(o) {
+  return (
+    '<article class="idea"><div class="apart">' +
+    badge(o.confidence, o.kind === 'recovery' ? 'warn' : 'good') +
+    '<small>' +
+    date(o.date) +
+    '</small></div><h3>' +
+    esc(o.title) +
+    '</h3>' +
+    '<button data-act="site" data-value="' +
+    esc(o.site) +
+    '" class="link soft">' +
+    esc(o.site) +
+    '</button><p>' +
+    esc(o.reason) +
+    '</p>' +
+    '<div class="apart">' +
+    external(o.url, 'Page') +
+    btn('inspect-idea', 'Review', o.site + '|' + o.key, 'subtle') +
+    '</div></article>'
+  );
+}
+function siteRows(sites) {
+  return sites
+    .map((s) => {
+      const v = val(s),
+        m = v?.windows?.[span]?.current,
+        c = v?.coverage,
+        ai = v?.visibility;
+      const stale = !!src(s).problem || (!!v && (src(s).stamp < now() - 86400 || !fresh(v.end)));
+      const status = gated('site:' + s)
+        ? 'Held'
+        : stale
+          ? 'Stale'
+          : !data.core.includes(s)
+            ? 'LinkForge only'
+            : !v
+              ? 'Not synced'
+              : c && fresh(c.inspected) && c.indexed / c.total < 0.5
+                ? 'Recovery'
+                : !m
+                  ? 'Incomplete'
+                  : 'Measured';
+      return {
+        s,
+        status,
+        m,
+        c,
+        ai,
+        value: v,
+        impressions: m?.impressions,
+        clicks: m?.clicks,
+        coverage: c ? c.indexed / c.total : null,
+      };
+    })
+    .sort((a, b) =>
+      sortKey === 'name'
+        ? a.s.localeCompare(b.s)
+        : (b[sortKey] ?? -1) - (a[sortKey] ?? -1) || a.s.localeCompare(b.s),
+    );
+}
+function table(rows) {
+  if (!rows.length) return empty('No sites match these filters.');
+  return (
+    '<div class="scroll"><table class="sites"><thead><tr><th>Website</th><th>Coverage</th><th>Clicks</th><th>Impressions</th><th>Position</th><th>Indexed / checked</th><th>AI visits · 28d</th><th>Live links</th></tr></thead><tbody>' +
+    rows
+      .map(
+        ({ s, status, m, c, ai, value }) =>
+          '<tr><td><button class="site-link" data-act="site" data-value="' +
+          esc(s) +
+          '">' +
+          domain(s) +
+          icon('next', 14) +
+          '</button><small>' +
+          esc(
+            m
+              ? date(m.start) + ' – ' + date(m.end)
+              : linkData(s)
+                ? 'LinkForge snapshot'
+                : 'No complete window',
+          ) +
+          '</small></td><td>' +
+          badge(
+            status,
+            ['Recovery', 'Stale', 'Held'].includes(status)
+              ? 'warn'
+              : status === 'Measured'
+                ? 'good'
+                : 'muted',
+          ) +
+          '</td><td>' +
+          fmt(m?.clicks) +
+          '</td><td>' +
+          fmt(m?.impressions) +
+          '</td><td>' +
+          fmt(m?.position, 1) +
+          '</td><td>' +
+          (c ? fmt(c.indexed) + ' / ' + fmt(c.total) + (!fresh(c.inspected) ? ' · stale' : '') : '—') +
+          '</td><td>' +
+          fmt(ai?.referrals) +
+          (ai?.end && !fresh(ai.end) ? ' · stale' : '') +
+          '</td><td>' +
+          fmt(linkData(s)?.live) +
+          '</td></tr>',
+      )
+      .join('') +
+    '</tbody></table></div>'
+  );
+}
+function toolbarRows() {
+  const q = filter.toLowerCase();
+  return table(
+    siteRows(data.sites).filter(
+      (r) =>
+        r.s.includes(q) &&
+        (filterStatus === 'all' ||
+          (filterStatus === 'core' ? data.core.includes(r.s) : r.status === filterStatus)),
+    ),
+  );
+}
+function sites() {
+  return (
+    '<section class="panel"><div class="filters"><input aria-label="Filter by domain" placeholder="Find a website…" id="filter" value="' +
+    esc(filter) +
+    '">' +
+    '<select aria-label="Coverage filter" id="filterStatus">' +
+    [
+      ['all', 'All websites'],
+      ['core', 'Core portfolio'],
+      ['Recovery', 'Recovery'],
+      ['Held', 'Held'],
+      ['Stale', 'Stale'],
+      ['Incomplete', 'Incomplete'],
+      ['LinkForge only', 'LinkForge only'],
+    ]
+      .map(
+        ([v, t]) =>
+          '<option value="' + v + '" ' + (filterStatus === v ? 'selected' : '') + '>' + t + '</option>',
+      )
+      .join('') +
+    '</select>' +
+    '<select aria-label="Sort websites" id="sortKey">' +
+    ['impressions', 'clicks', 'coverage', 'name']
+      .map((v) => '<option value="' + v + '" ' + (sortKey === v ? 'selected' : '') + '>By ' + v + '</option>')
+      .join('') +
+    '</select></div><p class="meta">Nine search properties and 13 additional LinkForge sites. A dash means unknown, not zero.</p><div id="rows">' +
+    toolbarRows() +
+    '</div></section>'
+  );
+}
+function reportText(e, r) {
+  if (!r?.stamp) return 'No public run evidence';
+  if (e.id === 'ace') return 'Breaker: ' + (r.breaker === null ? 'unknown' : r.breaker ? 'tripped' : 'clear');
+  if (e.id === 'aeo') return r.label + ' · run ' + num(r.n);
+  if (e.id === 'links') return num(r.published) + ' live links · ' + num(r.lost) + ' lost';
+  return 'Report present';
+}
+function engines() {
+  return (
+    '<div class="callout">' +
+    icon('shield') +
+    '<span>' +
+    (data.actions
+      ? 'GitHub actions need a fresh preview and typed confirmation.'
+      : 'Read-only GitHub access. Remote workflow changes are off until separately configured.') +
+    '</span>' +
+    linkButton('settings', 'Setup') +
+    '</div>' +
+    '<div class="engine-grid">' +
+    data.engines
+      .map((e) => {
+        const v = val(e.id),
+          r = v?.report,
+          h = data.runners.find((x) => x.engine === e.id);
+        return (
+          '<section class="panel engine-card"><div class="apart"><div class="name">' +
+          engineIcon(e.id) +
+          '<h2>' +
+          e.name +
+          '</h2></div>' +
+          ciBadge(e.id) +
+          '</div><p>' +
+          e.role +
+          '</p>' +
+          keyValue('Main revision', v ? external(e.github + '/commit/' + v.head, v.head.slice(0, 7)) : '—') +
+          keyValue(
+            'Open pull requests',
+            v?.pulls ? fmt(v.pulls.length) + (v.pulls.length === 20 ? '+' : '') : '—',
+          ) +
+          keyValue('Runner heartbeat', h ? stamp(h.stamp) : 'Not reporting') +
+          '<div class="note">' +
+          esc(reportText(e, r)) +
+          '<small>' +
+          esc(r?.stamp ? stamp(r.stamp) : 'Deployment ≠ runtime health') +
+          '</small></div>' +
+          '<div class="apart">' +
+          external(e.github, 'GitHub') +
+          btn('engine', 'Manage', e.id, 'subtle') +
+          '</div></section>'
+        );
+      })
+      .join('') +
+    '</div>'
+  );
+}
+function gateBtn(key) {
+  return btn(
+    'gate',
+    gated(key) ? 'Resume reservations' : 'Pause reservations',
+    key,
+    gated(key) ? 'subtle' : 'quiet',
+  );
+}
+function safety() {
+  const r = data.runners.filter((r) => r.stamp > now() - 900).length;
+  return (
+    '<section class="panel banner"><div>' +
+    badge(gated('all') ? 'Hub paused' : 'Participating runners only', gated('all') ? 'warn' : 'good') +
+    '<h2>' +
+    r +
+    ' of ' +
+    data.engines.length +
+    ' runners reported in the past 15 minutes</h2><p>Reservations guard clients that use this protocol. They do not stop independent schedulers, writes already started or direct WordPress edits.</p></div>' +
+    gateBtn('all') +
+    '</section>' +
+    '<div class="two"><section class="panel">' +
+    titleRow('Active reservations') +
+    (data.ops.length
+      ? data.ops
+          .map(
+            (o) =>
+              '<article class="rowitem"><div class="apart"><b>#' +
+              o.fence +
+              ' · ' +
+              esc(ownerName(o.engine)) +
+              '</b>' +
+              badge(o.phase, o.phase === 'uncertain' ? 'bad' : 'warn') +
+              '</div><p>' +
+              esc(o.url) +
+              '</p><small>' +
+              esc(o.scope) +
+              (o.phase === 'reserved' ? ' · expires ' + stamp(o.lease_until) : ' · held until verified') +
+              '</small>' +
+              (o.phase === 'uncertain' || (o.phase === 'committing' && o.lease_until <= now())
+                ? btn('resolve', 'Reconcile', o.fence)
+                : '') +
+              '</article>',
+          )
+          .join('')
+      : empty('No open hub reservations', 'This does not mean all external systems are idle.')) +
+    '</section><section class="panel">' +
+    titleRow('Holds') +
+    (data.gates.length
+      ? data.gates
+          .map(
+            (g) =>
+              '<div class="rowitem"><b>' +
+              esc(g.name) +
+              '</b><p>' +
+              esc(g.memo) +
+              '</p>' +
+              gateBtn(g.name) +
+              '</div>',
+          )
+          .join('')
+      : empty('No active holds', 'Pause a site from Websites or a runner from Engines.')) +
+    '</section></div>' +
+    '<section class="panel">' +
+    titleRow('Reported overlaps', linkButton('settings', 'Protocol')) +
+    '<p class="meta">AEO sibling reports. Overlap is not proof of an overwrite. Missing feeds may hide other work.</p><div class="scroll"><table><thead><tr><th>Website</th><th>Report date</th><th>Window</th><th>Edits within 3d</th><th>Inspections within 7d</th><th>Shared submissions</th><th>Index feed</th></tr></thead><tbody>' +
+    data.core
+      .map((s) => {
+        const o = val(s)?.overlap;
+        return (
+          '<tr><td>' +
+          domain(s) +
+          '</td><td>' +
+          date(o?.date) +
+          (o && !fresh(o.date) ? ' · stale' : '') +
+          '</td><td>' +
+          fmt(o?.window) +
+          'd</td><td>' +
+          fmt(o?.edits) +
+          '</td><td>' +
+          fmt(o?.inspections) +
+          '</td><td>' +
+          fmt(o?.submissions) +
+          '</td><td>' +
+          esc(o?.indexFeed || 'Unknown') +
+          '</td></tr>'
+        );
+      })
+      .join('') +
+    '</tbody></table></div></section>' +
+    '<section class="panel">' +
+    titleRow('Write ownership') +
+    '<p class="meta">All supported WordPress changes to the same post share one reservation, even when the fields differ. GrowthPilot, LinkForge and Hermes are observation-only here.</p><div class="owners">' +
+    Object.entries(data.owners)
+      .map(([k, v]) => keyValue(k.replaceAll('_', ' '), esc(ownerName(v))))
+      .join('') +
+    '</div></section>'
+  );
+}
+function queue() {
+  const candidates = opportunities();
+  return (
+    '<section class="panel">' +
+    titleRow('My decisions', badge(activeTasks().length + ' open')) +
+    (data.tasks.length
+      ? data.tasks
+          .map(
+            (t) =>
+              '<button class="task" data-act="task" data-value="' +
+              t.id +
+              '"><div>' +
+              domain(t.domain) +
+              '<h3>' +
+              esc(t.body.title) +
+              '</h3><small>' +
+              esc(t.url) +
+              '</small></div>' +
+              tag(t.status) +
+              icon('next') +
+              '</button>',
+          )
+          .join('')
+      : empty(
+          'Nothing in review',
+          'Review a suggestion below to save its baseline and assign the URL to this queue.',
+        )) +
+    '</section>' +
+    '<section class="panel">' +
+    titleRow('Evidence-backed suggestions', badge(candidates.length + ' available')) +
+    '<p class="meta">Review scores are sorting rules, not predicted clicks. Low coverage puts recovery before content work.</p>' +
+    (candidates.length
+      ? '<div class="ideas">' + candidates.map(idea).join('') + '</div>'
+      : empty('No fresh recommendations.')) +
+    '</section>'
+  );
+}
+function log() {
+  return (
+    '<section class="panel">' +
+    titleRow('Recent events', btn('export', 'Export JSON')) +
+    '<p class="meta">Newest 120 events · times in your device timezone · 180-day event retention.</p>' +
+    (data.history.length
+      ? '<div class="scroll"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead><tbody>' +
+        data.history
+          .map(
+            (r) =>
+              '<tr><td>' +
+              stamp(r.stamp) +
+              '</td><td>' +
+              esc(r.actor) +
+              '</td><td>' +
+              esc(r.action) +
+              '</td><td>' +
+              esc(r.target) +
+              '</td><td>' +
+              esc(r.detail) +
+              '</td></tr>',
+          )
+          .join('') +
+        '</tbody></table></div>'
+      : empty('No decisions or runner events yet.')) +
+    '</section>'
+  );
+}
+
+function close() {
+  if (drawer.open) drawer.close();
+  openType = '';
+  openId = '';
+  ticket = null;
+}
+function show(type, value, heading, html) {
+  openType = type;
+  openId = value;
+  $('#detail').innerHTML =
+    '<div class="drawer-head"><h2 id="drawer-title">' +
+    esc(heading) +
+    '</h2><button class="square" data-act="close" aria-label="Close dialog">' +
+    icon('close') +
+    '</button></div><div class="drawer-content">' +
+    html +
+    '<p class="form-error" role="alert"></p></div>';
+  if (!drawer.open) drawer.showModal();
+  drawer.scrollTop = 0;
+  $('#detail button').focus();
+}
+function queryRow(q) {
+  if (!q) return '';
+  return (
+    '<div class="rowitem"><strong>' +
+    esc(q.q) +
+    '</strong><p class="break">' +
+    external(q.url, new URL(q.url).pathname) +
+    '</p>' +
+    '<small>' +
+    num(q.clicks) +
+    ' clicks · ' +
+    num(q.impressions) +
+    ' impressions · position ' +
+    num(q.position, 1) +
+    '</small>' +
+    (q.prior
+      ? '<p class="meta">Prior 28 days: ' +
+        num(q.prior.clicks) +
+        ' clicks · ' +
+        num(q.prior.impressions) +
+        ' impressions · position ' +
+        num(q.prior.position, 1) +
+        '</p>'
+      : '<p class="meta">No matched prior row.</p>') +
+    '</div>'
+  );
+}
+function siteView(s) {
+  const v = val(s),
+    m = v?.windows?.[span]?.current,
+    c = v?.coverage,
+    a = v?.visibility,
+    b = linkData(s),
+    report = val('links')?.report;
+  const html =
+    '<div class="apart">' +
+    external('https://' + s + '/', 'Open website') +
+    gateBtn('site:' + s) +
+    '</div>' +
+    (src(s).problem ? '<div class="callout amber">Refresh failed: ' + esc(src(s).problem) + '</div>' : '') +
+    (v
+      ? '<h3>Search Console · ' +
+        span +
+        ' days</h3>' +
+        keyValue('Observed period', m ? date(m.start) + ' – ' + date(m.end, true) : 'Incomplete') +
+        keyValue('Organic clicks', num(m?.clicks)) +
+        keyValue('Impressions', num(m?.impressions)) +
+        keyValue('Click-through rate', pct(m?.ctr, 2)) +
+        keyValue('Average position', num(m?.position, 2)) +
+        (m ? trend(v.series.slice(-span), [], 'clicks') : '') +
+        '<details><summary>Leading search terms · 28 days</summary><p class="meta">Top reported landing page and query pairs by impressions. Search Console omits some queries.</p>' +
+        ((v.queries || []).map(queryRow).join('') || empty('No comparable query data.')) +
+        sourceLink('aeo', 'data/search/' + s + '/gsc_queries.csv', v.ref, 'Query report') +
+        '</details><h3>Indexation</h3>' +
+        keyValue('Indexed / inspected', num(c?.indexed) + ' / ' + num(c?.total)) +
+        keyValue('Inspection date', date(c?.inspected, true)) +
+        keyValue('Unknown to Google', num(c?.unknown)) +
+        '<h3>AI visibility</h3>' +
+        keyValue('AI referral sessions · 28d', num(a?.referrals)) +
+        keyValue('GA4 period ending', date(a?.end, true)) +
+        keyValue(
+          'Cited answers / fresh samples',
+          a?.tracked ? num(a.direct) + ' / ' + num(a.tracked) : 'Unmeasured',
+        ) +
+        keyValue('Crawler issues', num(a?.crawlProblems)) +
+        '<p class="meta">Referral visits do not show how often an AI answer cited this site.</p>' +
+        '<h3>Report sources</h3><div class="flex">' +
+        sourceLink('aeo', 'data/search/' + s + '/gsc_daily.csv', v.ref, 'Daily clicks') +
+        sourceLink('aeo', 'data/indexation/' + s + '.json', v.ref, 'Inspections') +
+        sourceLink('aeo', 'data/geo/' + s + '.json', v.ref, 'GEO') +
+        sourceLink('aeo', 'data/coord/report/' + s + '.json', v.ref, 'Overlaps') +
+        '</div>' +
+        (v.problems.length ? '<p class="callout amber">' + v.problems.map(esc).join(' · ') + '</p>' : '')
+      : empty(
+          'Search evidence not available',
+          data.core.includes(s)
+            ? 'Sync this property first.'
+            : 'This domain is only in the LinkForge registry.',
+        )) +
+    '<h3>LinkForge</h3>' +
+    keyValue('Live links', num(b?.live)) +
+    keyValue('Links lost', num(b?.lost)) +
+    keyValue('Pages fresh within 14d', num(b?.fresh) + ' / ' + num(b?.known)) +
+    keyValue('Source snapshot', b ? stamp(report?.stamp) : 'Unknown') +
+    '<h3>Affiliate evidence</h3>' +
+    keyValue('Revenue feed', esc(val('ace')?.report?.revenue?.[s] || 'Unknown')) +
+    '<h3>Review priorities</h3>' +
+    (opportunities(s).map(idea).join('') || empty('No fresh recommendations.'));
+  show('site', s, s, html);
+}
+function engineView(id) {
+  const e = registry(id),
+    v = val(id),
+    c = v?.ci,
+    r = data.runners.find((x) => x.engine === id);
+  const links =
+    '<div class="flex">' +
+    external(e.github, 'Repository') +
+    external(e.github + '/actions', 'Actions') +
+    (e.dashboard ? external(e.dashboard, 'Native dashboard') : '') +
+    '</div>';
+  const ciCmd = data.commands.find((r) => r.target === id + '/' + e.ci);
+  let html =
+    links +
+    '<p>' +
+    esc(e.note) +
+    '</p><div class="apart">' +
+    gateBtn('engine:' + id) +
+    btn('resync', 'Refresh status', id, 'quiet') +
+    '</div>' +
+    '<h3>Source and code health</h3>' +
+    keyValue('Main', v ? external(e.github + '/commit/' + v.head, v.head.slice(0, 12)) : 'Unknown') +
+    keyValue('Last fetched', stamp(src(id).stamp)) +
+    keyValue('Latest main CI', ciBadge(id)) +
+    (c
+      ? keyValue(
+          'CI revision',
+          external(
+            e.github + '/actions/runs/' + c.id,
+            (c.head || 'unknown').slice(0, 8) + (c.head === v.head ? ' · current' : ' · older run'),
+          ),
+        )
+      : '') +
+    (data.actions && ['unknown', 'sending'].includes(ciCmd?.state)
+      ? btn('review-external', 'Reconcile previous retry', ciCmd.target)
+      : c?.state === 'failure' && c.head === v.head && c.event === 'push' && data.actions
+        ? btn('preview', 'Review retry of failed CI', id + '|' + e.ci + '|retry-ci', 'subtle')
+        : '') +
+    keyValue('Deployment', 'Not verified here') +
+    '<h3>Runtime</h3>' +
+    keyValue('Heartbeat', r ? stamp(r.stamp) : 'Not reporting') +
+    keyValue('Client mode', r ? esc(r.mode) + ' · ' + esc(r.version) : 'Not established') +
+    keyValue('Report', esc(reportText(e, v?.report))) +
+    (v?.report ? keyValue('Recorded', stamp(v.report.stamp)) : '') +
+    (src(id).problem ? '<div class="callout amber">' + esc(src(id).problem) + '</div>' : '') +
+    '<h3>GitHub workflows</h3>';
+  for (const w of v?.jobs || []) {
+    const operation = w.state === 'active' ? 'disable' : 'enable',
+      key = id + '/' + w.file,
+      cmd = data.commands.find((r) => r.target === key);
+    const allowed =
+      w.state === 'active' ||
+      (w.state === 'disabled_manually' && cmd?.action === 'disable' && cmd.state === 'verified');
+    html +=
+      '<div class="rowitem"><div class="apart">' +
+      external(e.github + '/actions/workflows/' + w.file, w.file) +
+      tag(w.state) +
+      '</div>' +
+      '<p>' +
+      esc(w.last ? stamp(w.last.date) + ' · ' + w.last.state : 'Not in recent run window') +
+      '</p>' +
+      (cmd ? '<p>Last request: ' + esc(cmd.state + ' · ' + cmd.detail) + '</p>' : '') +
+      (data.actions && ['unknown', 'sending'].includes(cmd?.state)
+        ? btn('review-external', 'Reconcile previous request', key)
+        : data.actions && allowed
+          ? btn(
+              'preview',
+              operation === 'disable' ? 'Review pause' : 'Review resume',
+              id + '|' + w.file + '|' + operation,
+              'subtle',
+            )
+          : '') +
+      '</div>';
+  }
+  if (!e.jobs.length)
+    html +=
+      '<p class="meta">This repository has no scheduler managed from this hub. CI is separate from application controls.</p>';
+  if (!data.actions)
+    html +=
+      '<p class="meta">Remote GitHub controls are disabled. ' + linkButton('settings', 'Configure') + '</p>';
+  html +=
+    '<h3>Open pull requests</h3>' +
+    (v?.pulls
+      ?.map(
+        (p) =>
+          '<p>' +
+          external(e.github + '/pull/' + p.number, '#' + p.number + ' ' + p.title) +
+          (p.draft ? ' · draft' : '') +
+          '</p>',
+      )
+      .join('') || empty(v?.pulls ? 'No open pull requests' : 'Not loaded'));
+  show('engine', id, e.name, html);
+}
+const confirmForm = (act, text, phrase) =>
+  '<form data-form="' +
+  act +
+  '"><label for="confirm">Type <code>' +
+  esc(phrase) +
+  '</code></label><input id="confirm" name="confirm" required autocomplete="off"><button type="submit" class="btn primary wide">' +
+  esc(text) +
+  '</button></form>';
+function reviewIdea(value) {
+  const [site] = value.split('|'),
+    o = opportunities(site).find((o) => site + '|' + o.key === value);
+  if (!o) throw new Error('Refresh to view current recommendations.');
+  show(
+    'idea',
+    value,
+    'Review suggestion',
+    '<div class="apart">' +
+      badge(o.confidence) +
+      '<small>' +
+      date(o.date, true) +
+      '</small></div><h3>' +
+      esc(o.title) +
+      '</h3><p>' +
+      esc(o.reason) +
+      '</p>' +
+      '<p class="break">' +
+      external(o.url, o.url) +
+      '</p>' +
+      keyValue('Proposed owner', esc(ownerName(o.owner))) +
+      keyValue('Review priority', String(o.score) + ' / 100') +
+      (o.query ? '<h3>Leading reported query · 28 days</h3>' + queryRow(o.query) : '') +
+      '<p>Priority is a deterministic sorting rule, not a probability. Verify current source and page before deciding.</p>' +
+      sourceLink('aeo', o.path, val(site).ref, 'Inspect the exact source revision') +
+      '<div class="callout">Saving assigns this URL to your private queue. Nothing is published or sent.</div>' +
+      btn('save-idea', 'Queue with baseline', value, 'primary wide'),
+  );
+}
+function taskView(value) {
+  const t = data.tasks.find((t) => t.id === value),
+    o = t.body,
+    b = o.baseline,
+    cur = val(t.domain)?.windows?.[28]?.current;
+  show(
+    'task',
+    value,
+    'Decision record',
+    tag(t.status) +
+      '<h3>' +
+      esc(o.title) +
+      '</h3><p>' +
+      esc(o.reason) +
+      '</p><div class="flex">' +
+      external(t.url, 'Page') +
+      sourceLink('aeo', o.path, o.ref, 'Evidence') +
+      '</div>' +
+      '<h3>Website baseline · 28 days</h3>' +
+      keyValue('Window ending', date(b?.end, true)) +
+      keyValue('Clicks / impressions', num(b?.clicks) + ' / ' + num(b?.impressions)) +
+      keyValue('Indexed / inspected', num(o.coverage?.indexed) + ' / ' + num(o.coverage?.total)) +
+      '<h3>Current site window</h3>' +
+      keyValue('Window ending', date(cur?.end, true)) +
+      keyValue('Clicks / impressions', num(cur?.clicks) + ' / ' + num(cur?.impressions)) +
+      '<p class="meta">These site totals may overlap. They do not prove this task caused a change.</p>' +
+      (t.note ? '<p>' + esc(t.note) + '</p>' : '') +
+      (['queued', 'reviewing'].includes(t.status)
+        ? '<form data-form="task"><label for="state">Decision</label><select name="status" id="state">' +
+          (t.status === 'queued' ? '<option value="reviewing">Start review</option>' : '') +
+          '<option value="completed">Record completed work</option><option value="dismissed">Dismiss</option></select><label for="note">Evidence or reason (no secrets)</label><textarea id="note" name="note" maxlength="220"></textarea><button class="btn primary wide">Save decision</button></form>'
+        : ''),
+  );
+}
+function findEntries(q) {
+  const items = [
+    ...data.sites.map((s) => ['site', s, s]),
+    ...data.engines.map((e) => ['engine', e.id, e.name]),
+    ...Object.entries(PAGES).map(([k, [name]]) => ['goto', k, name]),
+  ];
+  return (
+    items
+      .filter((a) => a[2].toLowerCase().includes(q.toLowerCase()))
+      .map(
+        ([act, id, label]) =>
+          '<button class="task" data-act="' +
+          act +
+          '" data-value="' +
+          esc(id) +
+          '">' +
+          esc(label) +
+          icon('next') +
+          '</button>',
+      )
+      .join('') || empty('No matches.')
+  );
+}
+async function act(type, v) {
+  switch (type) {
+    case 'close':
+      close();
+      break;
+    case 'menu': {
+      const on = $('#rail').classList.toggle('open');
+      $('#menu').setAttribute('aria-expanded', on);
+      break;
+    }
+    case 'goto':
+      close();
+      location.hash = v;
+      break;
+    case 'search':
+      show(
+        'search',
+        '',
+        'Find anything',
+        '<input id="find" aria-label="Find anything" placeholder="Search sites, engines and views"><div id="results">' +
+          findEntries('') +
+          '</div>',
+      );
+      $('#find').focus();
+      break;
+    case 'theme': {
+      const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t;
+      try {
+        localStorage.setItem('wcc-theme', t);
+      } catch {}
+      render();
+      break;
+    }
+    case 'logout':
+      await request('logout', {});
+      lock();
+      break;
+    case 'sync':
+      await sync();
+      break;
+    case 'resync':
+      await sync(v);
+      if (data) engineView(v);
+      break;
+    case 'span':
+      span = Number(v);
+      render();
+      break;
+    case 'metric':
+      metric = v;
+      render();
+      break;
+    case 'engine':
+      engineView(v);
+      break;
+    case 'site':
+      siteView(v);
+      break;
+    case 'task':
+      taskView(v);
+      break;
+    case 'inspect-idea':
+      reviewIdea(v);
+      break;
+    case 'save-idea': {
+      const k = v.indexOf('|');
+      await request('queue', { site: v.slice(0, k), key: v.slice(k + 1) });
+      close();
+      await reload();
+      toast('Queued with source and baseline. No live change.');
+      break;
+    }
+    case 'issues':
+      show(
+        'issues',
+        '',
+        'Source checks',
+        Object.entries(data.sources)
+          .filter(([, s]) => s.problem)
+          .map(
+            ([k, s]) =>
+              '<div class="rowitem"><b>' +
+              esc(k) +
+              '</b><p>' +
+              esc(s.problem) +
+              '</p>' +
+              keyValue('Last good read', stamp(s.stamp)) +
+              '</div>',
+          )
+          .join(''),
+      );
+      break;
+    case 'settings':
+      show(
+        'settings',
+        '',
+        'Connection guide',
+        '<p>GitHub reads use six fixed repositories. Caches last 15 minutes for engine metadata and one hour for site reports. No WordPress or model credentials are required.</p>' +
+          keyValue('GitHub read token', data.readToken ? 'Configured' : 'Public rate limit') +
+          keyValue('Action control', data.actions ? 'Enabled' : 'Disabled') +
+          '<p>Each runner needs a separate key and must call the reservation service at the actual write boundary. A heartbeat alone does not provide mutual exclusion.</p><div class="flex">' +
+          external(
+            'https://github.com/douphealth/websites-command-center#deploy-on-cloudflare-pages',
+            'Setup guide',
+          ) +
+          external(
+            'https://github.com/douphealth/websites-command-center/blob/main/docs/coordination.md',
+            'Runner protocol',
+          ) +
+          '</div>',
+      );
+      break;
+    case 'coverage': {
+      const m = collective(data.sources, data.core, span);
+      show(
+        'coverage',
+        '',
+        'Metric coverage',
+        '<p>Search totals include only complete ' +
+          span +
+          '-day windows sharing the latest eligible end date. A missing day is not zero. Comparisons require the same sites. Source failures, reports older than seven days and caches older than a day are excluded.</p>' +
+          data.core
+            .map((d) =>
+              keyValue(d, m.names.includes(d) ? badge('Included', 'good') : badge('Excluded', 'warn')),
+            )
+            .join('') +
+          '<h3>Other windows</h3><p>Index counts use each site’s inspection snapshot. AI visits use aligned 28-day GA4 referral windows ending ' +
+          date(m.aiEnd, true) +
+          '. Visits are not citations. These figures are not deduplicated people.</p>',
+      );
+      break;
+    }
+    case 'gate': {
+      const hold = !gated(v);
+      show(
+        'gate',
+        v,
+        (hold ? 'Pause' : 'Resume') + ' reservations',
+        '<p><b>' +
+          esc(v) +
+          '</b></p><p>Only new grants through this hub are affected. Independently scheduled jobs and work already underway are not stopped.</p><form data-form="gate"><input type="hidden" name="hold" value="' +
+          hold +
+          '">' +
+          (hold
+            ? '<label for="memo">Why pause?</label><input id="memo" required minlength="3" maxlength="150" name="memo">'
+            : '') +
+          '<button class="btn primary wide">Confirm ' +
+          (hold ? 'pause' : 'resume') +
+          '</button></form>',
+      );
+      break;
+    }
+    case 'resolve':
+      show(
+        'resolve',
+        v,
+        'Reconcile #' + v,
+        '<p>Only proceed if the original runner is stopped and you independently inspected the destination. An uncertain effect must stay blocked.</p><form data-form="resolve"><label for="outcome">Verified outcome</label><select id="outcome" name="outcome"><option value="verified">Change verified</option><option value="unchanged">No change verified</option></select><label for="proof">Read-back SHA-256</label><input id="proof" name="proof" required pattern="[0-9a-f]{64}"><label for="confirm">Type STOPPED ' +
+          v +
+          '</label><input id="confirm" name="confirm" required><button class="btn primary wide">Record outcome and release</button></form>',
+      );
+      break;
+    case 'preview': {
+      const [engine, file, action] = v.split('|');
+      ticket = await request('preview', { engine, file, action });
+      const p = ticket.plan,
+        warn =
+          action === 'disable'
+            ? 'This disables future triggers for this workflow only. It does not stop a running job.'
+            : action === 'enable'
+              ? 'This re-enables all normal triggers. The next scheduled job may write live websites, submit URLs, or send messages under the source engine’s existing policies.'
+              : 'GitHub will retry failed CI jobs at the current commit. This consumes Actions minutes.';
+      show(
+        'preview',
+        engine,
+        'Confirm GitHub action',
+        keyValue('Repository', esc(registry(engine).repo)) +
+          keyValue('Workflow', esc(file)) +
+          keyValue('Main revision', esc(p.head.slice(0, 12))) +
+          '<p class="callout amber">' +
+          esc(warn) +
+          '</p><p>Confirmation expires in 90 seconds.</p>' +
+          confirmForm(
+            'execute',
+            action === 'disable'
+              ? 'Pause workflow'
+              : action === 'enable'
+                ? 'Resume workflow'
+                : 'Retry failed CI',
+            ticket.confirm,
+          ),
+      );
+      break;
+    }
+    case 'review-external':
+      show(
+        'reconcile',
+        v,
+        'Confirm external review',
+        '<p>Inspect the source workflow on GitHub first. This unlocks the control after an ambiguous reply; it does not repeat the action.</p>' +
+          confirmForm('reconcile', 'Recheck state', 'REVIEWED ' + v),
+      );
+      break;
+    case 'export': {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(
+        new Blob([JSON.stringify({ asOf: data.stamp, events: data.history }, null, 2)], {
+          type: 'application/json',
+        }),
+      );
+      a.download = 'wcc-events-' + new Date().toISOString().slice(0, 10) + '.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      break;
+    }
+  }
+}
+function fail(e) {
+  if (drawer.open) $('#detail .form-error').textContent = e.message;
+  else toast(e.message);
+}
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-act]');
+  if (e.target.closest('#nav a')) {
+    $('#rail').classList.remove('open');
+    $('#menu').setAttribute('aria-expanded', false);
+  }
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  try {
+    await act(button.dataset.act, button.dataset.value);
+  } catch (e) {
+    fail(e);
+  } finally {
+    button.disabled = false;
+  }
+});
+$('#detail').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target,
+    b = f.querySelector('button');
+  b.disabled = true;
+  const values = Object.fromEntries(new FormData(f)),
+    name = f.dataset.form;
+  try {
+    let response, refresh;
+    if (name === 'task') response = await request('decide', { task: openId, ...values });
+    if (name === 'gate')
+      response = await request('gate', {
+        name: openId,
+        hold: values.hold === 'true',
+        memo: values.memo || '',
+      });
+    if (name === 'resolve') response = await request('resolve', { ...values, fence: Number(openId) });
+    if (name === 'execute') {
+      refresh = openId;
+      response = await request('execute', { ticket: ticket.ticket, ...values });
+    }
+    if (name === 'reconcile') {
+      refresh = openId.split('/')[0];
+      response = await request('reconcile', { target: openId, ...values });
+    }
+    close();
+    if (refresh) await sync(refresh);
+    await reload();
+    toast(
+      response.state
+        ? response.state + ': ' + (response.detail || 'External state reviewed')
+        : 'Saved in the private workspace.',
+    );
+  } catch (e) {
+    fail(e);
+  } finally {
+    b.disabled = false;
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'find') $('#results').innerHTML = findEntries(e.target.value);
+  if (e.target.id === 'filter') {
+    filter = e.target.value;
+    $('#rows').innerHTML = toolbarRows();
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'filterStatus') {
+    filterStatus = e.target.value;
+    $('#rows').innerHTML = toolbarRows();
+  }
+  if (e.target.id === 'sortKey') {
+    sortKey = e.target.value;
+    $('#rows').innerHTML = toolbarRows();
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    $('#rail').classList.remove('open');
+    $('#menu').setAttribute('aria-expanded', false);
+  }
+  if (
+    e.key === '/' &&
+    data &&
+    !drawer.open &&
+    !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
+  ) {
+    e.preventDefault();
+    act('search');
+  }
+});
+window.addEventListener('hashchange', () => {
+  if (!data) return;
+  const k = location.hash.slice(1);
+  page = Object.hasOwn(PAGES, k) ? k : 'overview';
+  close();
+  render();
+  window.scrollTo(0, 0);
+  $('#main').focus({ preventScroll: true });
+});
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) location.reload();
+});
+document.addEventListener('visibilitychange', () => {
+  if (data && document.visibilityState === 'visible' && !drawer.open) {
+    reload().catch(fail);
+  }
+});
+setInterval(() => {
+  if (
+    data &&
+    document.visibilityState === 'visible' &&
+    !drawer.open &&
+    !syncing &&
+    !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
+  )
+    reload().catch(fail);
+}, 60000);
+bootstrap();
