@@ -1547,3 +1547,34 @@ body:has(dialog[open]) {
     scroll-behavior: auto !important;
   }
 }
+.radar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 28px;
+}
+.radar h3,
+#radar > h3 {
+  margin: 16px 0 4px;
+  font-size: 14px;
+}
+#radar .callout {
+  margin-top: 14px;
+}
+#radar details {
+  margin-top: 12px;
+}
+.callout.rose {
+  background: var(--rose);
+  color: var(--error);
+  border-color: transparent;
+}
+@media (max-width: 1000px) {
+  .radar {
+    grid-template-columns: 1fr;
+  }
+}
+.kv b small {
+  display: block;
+  color: var(--muted);
+  font-weight: 450;
+}

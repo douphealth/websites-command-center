@@ -92,6 +92,8 @@ try {
     await page.locator('#drawer').waitFor({ state: 'hidden' });
     await nav('safety');
     await fit('safety');
+    await page.locator('#radar').getByText('Running now').waitFor();
+    await accessible('coordination');
     await click('[data-act="gate"][data-value="site:gearuptofit.com"]');
     await click('[data-form="gate"] button');
     await page.locator('#drawer').waitFor({ state: 'hidden' });

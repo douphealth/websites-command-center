@@ -1,7 +1,8 @@
-import { byId, safeEngine, check, clip, now, id, error, int, hash, CORE } from './registry.js';
+import { byId, safeEngine, check, clip, now, id, error, int, hash, CORE, RUN, isWriter } from './registry.js';
 import { stmt, one, run } from './store.js';
 import { fresh } from './signals.js';
 import { getHead, github, runSummary, sha } from './sources.js';
+import { ACTIVE, activeWriters } from './radar.js';
 
 export function controlsOn(env) {
   return (
@@ -9,15 +10,22 @@ export function controlsOn(env) {
     Boolean(env.WCC_ACTIONS_TOKEN && env.GITHUB_READ_TOKEN && env.WCC_ACTIONS_TOKEN !== env.GITHUB_READ_TOKEN)
   );
 }
-// No free-form mutations: only exact workflow files from registry.js. Never dispatch
-// a propagation, outreach, affiliate, indexing or WordPress workflow from this hub.
+const phrase = (plan) => (plan.action === 'dispatch' ? 'RUN' : plan.action.toUpperCase()) + ' ' + plan.engine;
+const label = (w) => byId[w.engine].name + ' ' + w.file.replace(/\.yml$/, '');
+// No free-form mutations: only exact workflow files from registry.js. "Run now" is limited to
+// the scheduler workflows in RUN with fixed inputs, and never starts a WordPress writer while
+// another writer is queued or running, or while a hub hold covers the engine.
 async function inspect(db, env, { engine: engineId, file, action }) {
   check(controlsOn(env), 403, 'GitHub Actions controls are not enabled.');
   check(safeEngine(engineId), 400, 'Unknown repository.');
   const engine = byId[engineId];
-  const retry = action === 'retry-ci';
+  const retry = action === 'retry-ci',
+    dispatch = action === 'dispatch';
   check(
-    retry ? file === engine.ci : engine.jobs.includes(file) && ['disable', 'enable'].includes(action),
+    retry
+      ? file === engine.ci
+      : engine.jobs.includes(file) &&
+          (['disable', 'enable'].includes(action) || (dispatch && Object.hasOwn(RUN, engineId + '/' + file))),
     403,
     'That action is not permitted.',
   );
@@ -45,6 +53,29 @@ async function inspect(db, env, { engine: engineId, file, action }) {
     'Workflow state changed. Refresh first.',
   );
   const plan = { engine: engineId, action, file, target, head, workflow: wf.id, prior: wf.state };
+  if (dispatch) {
+    const hold = await one(db, 'SELECT name FROM gates WHERE name IN (?,?) LIMIT 1', 'all', 'engine:' + engineId);
+    check(!hold, 423, 'A hub hold covers this engine. Resume it before starting new work.');
+    const t = now();
+    const [own, busy] = await Promise.all([
+      github(env, engine, 'actions/workflows/' + file + '/runs?per_page=5&exclude_pull_requests=true'),
+      isWriter(engineId, file) ? activeWriters(env, t) : [],
+    ]);
+    check(Array.isArray(own?.workflow_runs), 502, 'Unexpected GitHub response.');
+    check(
+      !own.workflow_runs.some((r) => ACTIVE.includes(r.status)),
+      409,
+      'This workflow already has a run queued or in progress.',
+    );
+    const others = busy.filter((w) => !(w.engine === engineId && w.file === file));
+    check(
+      !others.length,
+      409,
+      [...new Set(others.map(label))].join(', ') +
+        ' is writing to the same WordPress sites now. Start this after it finishes.',
+    );
+    plan.inputs = RUN[engineId + '/' + file].inputs || {};
+  }
   if (retry) {
     const ci = await github(env, engine, 'actions/workflows/' + file + '/runs?branch=main&per_page=1');
     const r = ci?.workflow_runs?.[0],
@@ -77,7 +108,7 @@ export async function preview(db, env, actor, input, t = now()) {
     t + 90,
     JSON.stringify(plan),
   );
-  return { ticket, expires: t + 90, plan, confirm: plan.action.toUpperCase() + ' ' + plan.engine };
+  return { ticket, expires: t + 90, plan, confirm: phrase(plan) };
 }
 export async function execute(db, env, actor, { ticket, confirm }, t = now()) {
   check(typeof ticket === 'string' && ticket.length === 36);
@@ -91,7 +122,7 @@ export async function execute(db, env, actor, { ticket, confirm }, t = now()) {
   check(rec, 409, 'This confirmation was used or expired.');
   const p = JSON.parse(rec.plan),
     engine = byId[p.engine];
-  check(confirm === p.action.toUpperCase() + ' ' + p.engine, 400, 'Confirmation does not match.');
+  check(confirm === phrase(p), 400, 'Confirmation does not match.');
   const freshPlan = await inspect(db, env, p);
   check(JSON.stringify(freshPlan) === rec.plan, 409, 'GitHub state changed. Review again.');
   const live = now();
@@ -126,14 +157,37 @@ export async function execute(db, env, actor, { ticket, confirm }, t = now()) {
   ]);
   check(accepted.results.length && claimed.results.length, 409, 'Another request is pending or too recent.');
   let state = 'unknown',
-    detail = 'Check GitHub before taking another action.';
+    detail = 'Check GitHub before taking another action.',
+    sent = false;
   try {
     if (p.action === 'retry-ci') {
       await github(env, engine, 'actions/runs/' + p.run + '/rerun-failed-jobs', 'POST', true);
+      sent = true;
       state = 'accepted';
       detail = 'attempt ' + p.run + '/' + p.attempt;
+    } else if (p.action === 'dispatch') {
+      await github(env, engine, 'actions/workflows/' + p.workflow + '/dispatches', 'POST', true, {
+        ref: 'main',
+        inputs: p.inputs,
+      });
+      sent = true;
+      // Accepted is not started or finished. Record the new run when GitHub already lists it.
+      state = 'accepted';
+      detail = 'dispatched at ' + new Date(live * 1000).toISOString().slice(11, 16) + ' UTC';
+      try {
+        const r = await github(
+          env,
+          engine,
+          'actions/workflows/' + p.workflow + '/runs?event=workflow_dispatch&per_page=1&exclude_pull_requests=true',
+        );
+        const started = r?.workflow_runs?.[0];
+        if (int(started?.id) && Date.parse(started.created_at) / 1000 >= live - 5) detail = 'run ' + started.id;
+      } catch {
+        /* the read-back is informational; the dispatch itself was accepted */
+      }
     } else {
       await github(env, engine, 'actions/workflows/' + p.workflow + '/' + p.action, 'PUT', true);
+      sent = true;
       const after = await github(env, engine, 'actions/workflows/' + p.workflow);
       if (
         after.id === p.workflow &&
@@ -143,8 +197,12 @@ export async function execute(db, env, actor, { ticket, confirm }, t = now()) {
         detail = after.state;
       }
     }
-  } catch {
-    /* ambiguous transport failures are never retried automatically */
+  } catch (e) {
+    // GitHub refused (4xx): nothing happened. Anything else is ambiguous and never retried here.
+    if (e?.definite && !sent) {
+      state = 'rejected';
+      detail = clip(e.message, 80);
+    }
   }
   await db.batch([
     stmt(
@@ -156,7 +214,7 @@ export async function execute(db, env, actor, { ticket, confirm }, t = now()) {
       p.target,
       ticket,
     ),
-    stmt(db, 'UPDATE source SET stamp=0,retry=0,busy=0,sync_id=NULL WHERE k=?', p.engine),
+    stmt(db, "UPDATE source SET stamp=0,retry=0,busy=0,sync_id=NULL WHERE k IN (?,'radar')", p.engine),
     stmt(
       db,
       "INSERT INTO history(stamp,actor,action,target,detail) VALUES(?,'github',?,?,?)",

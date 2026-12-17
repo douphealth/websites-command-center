@@ -6,8 +6,8 @@ A private, single-owner dashboard for six separate website systems. Built for **
 | --- | --- |
 | Overview | Compare 7/28-day Google search windows, inspect coverage and AI referral sessions, see the next three decisions across different sites. |
 | Websites | Sort and filter 22 registered domains. Inspect page/query matches, indexation, AI referrals vs citations, backlinks, revenue-feed state, and revision-pinned sources. Nine core properties have search adapters. The other 13 are LinkForge-only. |
-| Engines | Inspect GitHub main commits, latest main CI and its actual commit, open PRs, selected workflow states, application reports and runner heartbeats. Open native consoles. Optional, narrowly scoped remote actions are below. |
-| Coordination | See reported overlaps, partner heartbeats and active reservations. Pause new reservations globally, per website or per engine. Reconcile uncertain effects with read-back evidence. |
+| Engines | Inspect GitHub main commits, latest main CI and its actual commit, open PRs, selected workflow states, application reports and runner heartbeats. Open native consoles. Optional, narrowly scoped remote actions (run now, pause, resume, retry failed CI) are below. |
+| Coordination | **Conflict radar**: which WordPress writers are running now, which writer runs actually overlapped in the last 72 hours, and who takes the shared page locks. Also reported overlaps, partner heartbeats and active reservations. Pause new reservations globally, per website or per engine. Reconcile uncertain effects with read-back evidence. |
 | Review queue | Save an evidence-backed suggestion with its baseline. One open review per URL. Start, dismiss or record completed work without publishing a change. |
 | Activity | Review and export the latest 120 events. No outbound automation runs on viewing a page. |
 
@@ -37,10 +37,21 @@ The six configured repositories are read from their public GitHub endpoints. Pub
 
 Default mode has **zero GitHub mutations**. To permit the controls below, set both **WCC_ENABLE_ACTIONS** to exactly `yes` and **WCC_ACTIONS_TOKEN** to a *different*, encrypted, fine-grained token with only **Actions: read/write** and required metadata for those repositories. Keep the read token as well. Limit both tokens to the shortest necessary lifetime. Removing the write token and redeploying turns off these controls.
 
+- **Run now** starts one registered scheduler workflow on `main` with fixed inputs (AEO autopilot runs as a wake-up, so it does only what is due). It does what a scheduled run does under that engine's own gates, quotas and approvals. It is refused while the same workflow is queued or running, while a hub hold covers the engine, and, for a WordPress writer, while any other WordPress writer (AEO autopilot, ACE daily-boxes, weekly-audit, expiry-guard or control, Index hosted runner) is queued or running. The check runs at preview and again at confirmation. "Accepted" means GitHub queued it, not that it finished.
 - **Pause** a registered workflow, not an arbitrary workflow. Disabling affects all triggers on that workflow, not work already running. Paired wake-up jobs must be reviewed separately.
 - **Resume** only a workflow whose disable command this hub previously verified. Normal schedules, including scheduled external effects under that source engine's policy, can return. Always inspect its current code first.
 - **Retry failed CI jobs** only for the registered CI file's latest failed push on the current main commit. A retry consumes GitHub Actions minutes. Accepted is not passed.
-- A server-side preview pins the head, workflow ID and state for 90 seconds. A session-bound, single-use, typed confirmation, second GitHub read and D1 command claim are required. The hub checks the resulting workflow state when possible. A lost response requires reconciliation, never an automatic retry. No direct dispatch, merge, content publishing, link outreach or arbitrary shell endpoint exists.
+- A server-side preview pins the head, workflow ID and state for 90 seconds. A session-bound, single-use, typed confirmation, second GitHub read and D1 command claim are required. The hub checks the resulting workflow state when possible. A lost response requires reconciliation, never an automatic retry; a 4xx refusal is recorded as rejected. No free-form dispatch inputs, merge, content publishing, link outreach or arbitrary shell endpoint exists.
+
+### Conflict radar
+
+The six repositories run independently, and three of them (AEO, Amazon Engine, Index Engine) hold WordPress logins for the same eight sites. The radar reads, without any runner installation:
+
+- **Running now**: every queued or running WordPress-writer workflow.
+- **Overlapping writer runs**: pairs of executed runs from different GitHub concurrency groups whose run intervals intersected in the last 72 hours. Same-group runs are serialized by GitHub and never counted; skipped runs never reached a write. Each pair is labelled *Page locks* (both take ACE's shared locks), *No shared lock* or *Unverified*.
+- **Shared page locks**: the `ace-locks` branch of amazon-optimization, which ACE's writers must hold before a live save. It shows lock activity, the identities that wrote locks (only amazon-optimization's own workflow token can appear as `github-actions[bot]`) and any page still held. If only ACE appears, AEO and Index Engine saves are not coordinated with ACE; fix that at source in aeo-optimization with the `AEO_LOCKS_URL` and `AEO_LOCKS_TOKEN` secrets and the `AEO_SHARED_LOCKS=enforce` variable.
+
+GitHub starts scheduled runs late or drops them, so the radar uses actual run intervals, not cron expressions. Overlap means two processes were live at once, not proof that they edited the same post. It refreshes every 5 minutes on sync and after every GitHub action.
 
 ### Engine inventory
 
@@ -48,7 +59,7 @@ Default mode has **zero GitHub mutations**. To permit the controls below, set bo
 | --- | --- |
 | [Index Engine](https://github.com/douphealth/index-engine) | Main, CI, PRs, hosted runner workflow. A local Windows schedule remains separate. |
 | [AEO Optimization](https://github.com/douphealth/aeo-optimization) | Search Console, inspected URLs, GEO, sibling overlap and run reports; autopilot and tick workflows. |
-| [Amazon Optimization](https://github.com/douphealth/amazon-optimization) | Circuit breaker and revenue-feed state; weekly audit and daily boxes workflows. No raw earnings imported. |
+| [Amazon Optimization](https://github.com/douphealth/amazon-optimization) | Circuit breaker and revenue-feed state; weekly audit, daily boxes and expiry guard workflows; shared page-lock store (`ace-locks`). No raw earnings imported. |
 | [Backlink Command Center](https://github.com/douphealth/backlink-command-center) | Selected LinkForge counts, website coverage, lost/live links and two scheduler files. No contact vault or recipients imported. |
 | [GrowthPilot AI](https://github.com/douphealth/growthpilot-ai) | Main, CI, PRs, native console and optional heartbeat. Its own application controls its runtime. |
 | [Hermes Control Plane](https://github.com/douphealth/alexios-hermes-control-plane) | Main, CI, PRs and optional heartbeat. Temporal, deployment and owner approvals remain separate. |
@@ -64,7 +75,7 @@ npm run check
 npm run demo
 ```
 
-Open the loopback address in the console and use the randomly generated **local** key. The demo has synthetic data and no GitHub writes. `npm start` instead exercises the real GitHub **read** path with an ephemeral SQLite database and no production credentials. Stop the process to discard the local state. Demo files are excluded from the Pages output. Never expose the local preview server.
+Open the loopback address in the console and use the randomly generated **local** key. The demo has synthetic data and no GitHub writes. `npm start` instead exercises the real GitHub **read** path with an ephemeral SQLite database and no production credentials. A full sync makes about 40 GitHub API reads, more than the public 60/hour allows twice; set a read-only `GITHUB_READ_TOKEN` in the shell environment for local runs. Stop the process to discard the local state. Demo files are excluded from the Pages output. Never expose the local preview server.
 
 ### Rehearsal and regression checks
 
@@ -78,7 +89,7 @@ npx playwright install chromium
 npm run browser
 ```
 
-The optional QA tools are isolated in `qa/` so normal builds do not download Playwright or a Workers runtime. Browser tests also accept the path of a local Chromium executable in `CHROMIUM`. The runtime test bundles the actual Pages handler and runs a synthetic 10-way claim and 5-way begin race in workerd with D1. Browser QA drives the demo at 1440, 768, 390 and 320 px and checks sign-in, filters, decisions, holds, theme, navigation and sign-out. No production credentials, messages, paid model calls, index submissions or live writes are used.
+The optional QA tools are isolated in `qa/` so normal builds do not download Playwright or a Workers runtime. Browser tests also accept the path of a local Chromium executable in `CHROMIUM`. The runtime test bundles the actual Pages handler and, in workerd with D1, syncs an engine and the conflict radar against a synthetic GitHub, then runs a 10-way claim and 5-way begin race. Workers reject the `error` fetch redirect mode unless a compatibility flag is set, so all server-side fetches use `manual` and refuse any 3xx; a unit test keeps it that way. Browser QA drives the demo at 1440, 768, 390 and 320 px and checks sign-in, filters, decisions, holds, theme, navigation and sign-out. No production credentials, messages, paid model calls, index submissions or live writes are used.
 
 ## Operations and privacy
 

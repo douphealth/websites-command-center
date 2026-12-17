@@ -17,6 +17,47 @@ const bundle = await build({
 const origin = 'https://wcc.test',
   key = crypto.randomUUID(),
   keys = { aeo: crypto.randomUUID(), ace: crypto.randomUUID(), index: crypto.randomUUID() };
+// Synthetic GitHub, answered inside workerd's own fetch: proves the runtime accepts the
+// request options (it rejects redirect:'error') and that SHA-1 lock lookups work there.
+const T = Math.floor(Date.now() / 1000),
+  isoAt = (s) => new Date(s * 1000).toISOString(),
+  head = 'a'.repeat(40),
+  lockHead = 'b'.repeat(40);
+const outbound = [];
+function github(request) {
+  const u = new URL(request.url);
+  outbound.push(u.href);
+  const json = (v) => Response.json(v);
+  if (u.host === 'raw.githubusercontent.com') {
+    if (u.pathname.startsWith('/douphealth/amazon-optimization/' + lockHead + '/locks/gearuptofit.com/'))
+      return json({
+        url: 'https://gearuptofit.com/lock-check/',
+        fence: 2,
+        holders: [{ engine: 'ace', scopes: ['product_boxes'], expires: isoAt(T + 600) }],
+      });
+    return new Response('missing', { status: 404 });
+  }
+  if (u.searchParams.get('sha') === 'ace-locks')
+    return json([
+      {
+        sha: lockHead,
+        author: { login: 'github-actions[bot]' },
+        commit: { committer: { date: isoAt(T - 30) }, message: 'lock https://gearuptofit.com/lock-check/ fence 2' },
+      },
+    ]);
+  if (u.pathname.endsWith('/commits')) return json([{ sha: head, commit: { committer: { date: isoAt(T) } } }]);
+  if (u.pathname.endsWith('/daily-boxes.yml/runs'))
+    return json({
+      total_count: 1,
+      workflow_runs: [
+        { id: 77, status: 'in_progress', event: 'schedule', run_started_at: isoAt(T - 90), created_at: isoAt(T - 90), updated_at: isoAt(T - 5) },
+      ],
+    });
+  if (u.pathname.endsWith('/runs')) return json({ total_count: 0, workflow_runs: [] });
+  if (u.pathname.endsWith('/workflows')) return json({ workflows: [] });
+  if (u.pathname.endsWith('/pulls')) return json([]);
+  return new Response('missing', { status: 404 });
+}
 const mf = new Miniflare(
   convertV4MiniflareOptions({
     workers: [
@@ -26,6 +67,7 @@ const mf = new Miniflare(
         script: bundle.outputFiles[0].text,
         compatibilityDate: '2025-11-05',
         d1Databases: ['DB'],
+        outboundService: github,
         bindings: {
           WCC_ORIGIN: origin,
           WCC_ADMIN_KEY: key,
@@ -61,6 +103,16 @@ async function check() {
   assert.equal((await call('state')).status, 401);
   assert.equal((await call('login', { key })).status, 200);
   assert.equal((await call('state')).engines.length, 6);
+  assert.equal((await call('sync', { key: 'index' })).status, 'updated');
+  assert.equal((await call('sync', { key: 'radar' })).status, 'updated');
+  const synced = await call('state');
+  assert.equal(synced.sources.index.value.head, head);
+  const radar = synced.sources.radar.value;
+  assert.equal(synced.sources.radar.problem, null);
+  assert.deepEqual(radar.locks.live.map((l) => [l.engine, l.url]), [['ace', 'https://gearuptofit.com/lock-check/']]);
+  assert.deepEqual(radar.writers.find((w) => w.file === 'daily-boxes.yml').active.map((a) => a.id), [77]);
+  // Before the fix workerd threw on every GitHub request, so no sync could reach 'updated'.
+  assert.ok(outbound.length >= 10);
   const claims = Array.from({ length: 10 }, (_, i) => ({
     engine: i % 2 ? 'ace' : 'aeo',
     body: {
@@ -115,7 +167,9 @@ async function check() {
     423,
   );
   console.log(
-    'PASS workerd + D1: login, state, 10 claim race (1 winner/9 holds), 5 begin race (1 authorized), revision, read-back, owner gate and audit.',
+    'PASS workerd + D1: login, state, GitHub engine + conflict-radar sync (' +
+      outbound.length +
+      ' outbound reads), 10 claim race (1 winner/9 holds), 5 begin race (1 authorized), revision, read-back, owner gate and audit.',
   );
 }
 try {

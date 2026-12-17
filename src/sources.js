@@ -13,6 +13,7 @@ import {
   error,
 } from './registry.js';
 import { summary } from './signals.js';
+import { radarData } from './radar.js';
 import { stmt, one, run } from './store.js';
 const PUBLIC = 'https://raw.githubusercontent.com/';
 const API = 'https://api.github.com/repos/';
@@ -42,22 +43,27 @@ async function read(r, max = 1800000) {
 async function get(url, opts = {}, max) {
   let r;
   try {
-    r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000), ...opts });
+    // Workers throw on the "error" redirect mode unless the fetch_redirect_error flag is set. 'manual' returns
+    // the 3xx itself, which is not ok and is refused below: redirects are never followed.
+    r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000), ...opts });
   } catch {
-    error(502, 'GitHub connection timed out.');
+    error(502, 'GitHub connection failed or timed out.');
   }
   if (!r.ok) {
     await r.body?.cancel();
-    error(
-      502,
+    const e = new Error(
       'GitHub HTTP ' +
         r.status +
         (r.status === 403 || r.status === 429 ? ' · Check token scope and rate limits.' : ''),
     );
+    e.status = 502;
+    // A 4xx answer means GitHub refused the request; a 5xx or a lost reply may still have taken effect.
+    e.definite = r.status >= 300 && r.status < 500;
+    throw e;
   }
   return r.status === 204 ? null : await read(r, max);
 }
-export async function github(env, engine, path, method = 'GET', control = false) {
+export async function github(env, engine, path, method = 'GET', control = false, body) {
   const token = control ? env.WCC_ACTIONS_TOKEN : env.GITHUB_READ_TOKEN;
   const headers = {
     'User-Agent': 'Websites-Command-Center',
@@ -65,10 +71,15 @@ export async function github(env, engine, path, method = 'GET', control = false)
     'X-GitHub-Api-Version': '2022-11-28',
   };
   if (token) headers.Authorization = 'Bearer ' + token;
-  const data = await get(API + OWNER + '/' + engine.repo + '/' + path, { headers, method });
+  const init = { headers, method };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const data = await get(API + OWNER + '/' + engine.repo + '/' + path, init);
   return data ? JSON.parse(data) : null;
 }
-async function raw(engine, ref, path, asText = false) {
+export async function raw(engine, ref, path, asText = false) {
   check(sha(ref), 502, 'Missing source revision.');
   const result = await get(PUBLIC + OWNER + '/' + engine.repo + '/' + ref + '/' + path, {
     headers: { 'User-Agent': 'Websites-Command-Center' },
@@ -173,9 +184,9 @@ export async function siteData(env, site, ref, t) {
   return { ...summary({ meta, daily, pages, index, geo, overlap, queries, priorQueries }, site, t), ref };
 }
 export async function sync(db, env, key, t = now()) {
-  check(CORE.includes(key) || safeEngine(key), 400, 'Unknown data source.');
+  check(CORE.includes(key) || safeEngine(key) || key === 'radar', 400, 'Unknown data source.');
   const engine = safeEngine(key),
-    ttl = engine ? 900 : 3600,
+    ttl = key === 'radar' ? 300 : engine ? 900 : 3600,
     token = id();
   const cached = await one(db, 'SELECT * FROM source WHERE k=?', key);
   if (cached?.busy > t) return { key, status: 'busy' };
@@ -195,6 +206,7 @@ export async function sync(db, env, key, t = now()) {
   try {
     let value;
     if (engine) value = await engineData(env, byId[key]);
+    else if (key === 'radar') value = await radarData(env, t);
     else {
       const row = await one(db, "SELECT body,stamp,problem FROM source WHERE k='aeo'");
       const pin = row?.body && !row.problem && row.stamp > t - 3600 ? JSON.parse(row.body).head : null;

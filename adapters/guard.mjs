@@ -11,7 +11,7 @@ export function guard({ origin, engine, token, transport = fetch }) {
   const call = async (input) => {
     const r = await transport(origin + '/api/coordinate', {
       method: 'POST',
-      redirect: 'error',
+      redirect: 'manual', // Workers throw on the "error" mode; a 3xx is refused below
       headers: {
         Authorization: 'Bearer ' + token,
         'X-WCC-Engine': engine,
@@ -20,6 +20,8 @@ export function guard({ origin, engine, token, transport = fetch }) {
       body: JSON.stringify(input),
       signal: AbortSignal.timeout(10000),
     });
+    if (r.status >= 300 && r.status < 400)
+      throw Object.assign(Error('Coordination redirected; not followed'), { status: r.status });
     const result = await r.json();
     if (!r.ok || result.error)
       throw Object.assign(Error(result.error || 'Coordination unavailable'), { status: r.status });

@@ -1,5 +1,5 @@
 // Synthetic private rehearsal data. Never imported by the Pages app or written to dist.
-import { ALL, CORE, SITES, now } from '../src/registry.js';
+import { ALL, CORE, SITES, WRITERS, now } from '../src/registry.js';
 import { ready, run } from '../src/store.js';
 import { summary, dateAt } from '../src/signals.js';
 export async function seed(db, t = now()) {
@@ -47,6 +47,48 @@ export async function seed(db, t = now()) {
       pulls: [],
     });
   }
+  // Synthetic conflict evidence: one unguarded AEO/ACE overlap and one live ACE page lock.
+  await save('radar', {
+    checked: t,
+    window: 3 * 86400,
+    writers: WRITERS.map((w, i) => ({
+      engine: w.engine,
+      file: w.file,
+      ok: true,
+      total: 6,
+      since: t - 3 * 86400,
+      ran: w.file === 'hosted-runner.yml' ? 0 : 6 - i,
+      active: w.file === 'daily-boxes.yml' ? [{ id: 9002, state: 'in_progress', start: t - 240, event: 'schedule' }] : [],
+      last: null,
+    })),
+    overlaps: [
+      {
+        a: { engine: 'aeo', file: 'aeo-autopilot.yml', id: 9001, state: 'success' },
+        b: { engine: 'ace', file: 'daily-boxes.yml', id: 9000, state: 'success' },
+        start: t - 30 * 3600,
+        seconds: 610,
+        live: false,
+        guarded: 'no',
+      },
+    ],
+    locks: {
+      head: ref,
+      changes: 100,
+      last: t - 200,
+      day: 38,
+      ace: 100,
+      other: 0,
+      actors: [{ name: 'github-actions[bot]', n: 100 }],
+      live: [
+        {
+          url: 'https://' + CORE[0] + '/demo-guide/',
+          engine: 'ace',
+          scopes: ['product_boxes'],
+          expires: t + 1500,
+        },
+      ],
+    },
+  });
   for (const [i, site] of CORE.entries()) {
     const url = 'https://' + site + '/demo-guide/',
       thin = i % 4 === 0;
