@@ -44,6 +44,16 @@ export async function seed(db, t = now()) {
       committed: stamp,
       ci,
       report,
+      // Synthetic AEO coordination report: locks configured in observe, Index Engine claims missing on 2 sites.
+      ...(e.id === 'aeo'
+        ? {
+            coord: {
+              checked: stamp.slice(0, 10),
+              locks: { mode: 'observe', configured: true, ready: false, writes: 40, locked: 12, gaps: ['Synthetic: 12 of 20 writes took a lock token in 14 days'] },
+              claims: { sites: 9, published: 7, note: 'Index Engine claims: not published' },
+            },
+          }
+        : {}),
       jobs: e.jobs.map((file) => ({ file, state: 'active', last: ci })),
       // Synthetic workflow health: one failing CI and one failing unregistered scheduler with its reason.
       flows: [

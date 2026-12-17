@@ -625,6 +625,7 @@ function overview() {
     ) +
     '</section>' +
     waitingPanel() +
+    handsOffPanel() +
     '<div class="two"><section class="panel">' +
     titleRow(
       'Search trend',
@@ -747,6 +748,110 @@ function overview() {
     '<section class="panel">' +
     titleRow('Websites', linkButton('goto', 'See all ' + data.sites.length, 'sites')) +
     table(siteRows(data.core).slice(0, 5)) +
+    '</section>'
+  );
+}
+// What still stops the engines from coordinating on their own. Each check reads evidence (AEO's own coordination
+// report, Index Engine's workflow runs, this deployment's settings), so a step turns green only once it has landed.
+const HANDS_OFF = 'https://github.com/douphealth/websites-command-center#hands-off-setup';
+const HANDS_BADGE = {
+  done: ['Done', 'good'],
+  next: ['Your switch', 'warn'],
+  wait: ['Collecting evidence', 'muted'],
+  todo: ['To do', 'bad'],
+  unknown: ['Unknown', 'muted'],
+};
+function handsOffChecks() {
+  const coord = val('aeo')?.coord,
+    locks = coord?.locks,
+    claims = coord?.claims,
+    seen = coord?.checked ? ' · AEO checked ' + coord.checked : '',
+    publish = flowsOf('index').find((f) => f.file === 'coord-publish.yml');
+  return [
+    {
+      name: 'Index Engine shares its page claims with AEO',
+      state: !claims ? 'unknown' : claims.published === claims.sites ? 'done' : 'todo',
+      note: !claims
+        ? 'AEO’s coordination report is not loaded.'
+        : claims.published +
+          ' of ' +
+          claims.sites +
+          ' sites published' +
+          seen +
+          (publish?.health === 'failing' ? ' · “Publish coordination claims” is failing' : ''),
+      fix: 'Setup script step 1, on the PC: stores DASHBOARD_URL and ENGINE_TOKEN from Index-Engine-Dashboard.json.',
+    },
+    {
+      name: 'AEO takes the shared page locks before it saves',
+      state: !locks
+        ? 'unknown'
+        : locks.mode === 'enforce' && locks.configured
+          ? 'done'
+          : locks.configured && locks.mode !== 'off'
+            ? locks.ready
+              ? 'next'
+              : 'wait'
+            : 'todo',
+      note: !locks
+        ? 'AEO’s coordination report is not loaded.'
+        : locks.mode === 'off'
+          ? 'Switched off by AEO_SHARED_LOCKS=off.'
+          : !locks.configured
+            ? 'AEO saves without page locks' + (locks.gaps[0] ? ' · ' + locks.gaps[0] : '') + seen
+            : locks.mode === 'enforce'
+              ? 'Enforced: AEO skips pages another engine holds' + seen
+              : 'Observe: locks taken and logged, no save blocked · ' +
+                (locks.ready ? 'AEO reports it is ready to enforce' : locks.gaps[0] || 'collecting evidence') +
+                seen,
+      fix: locks?.configured
+        ? 'Setup script with -Enforce: it switches only when AEO’s report says ready.'
+        : 'Setup script step 2: create the aeo-locks token; the script tests it and stores it.',
+    },
+    {
+      name: 'The dashboard reads GitHub with its own token',
+      state: data.readToken ? 'done' : 'todo',
+      note: data.readToken
+        ? 'Every workflow in the six repositories is checked.'
+        : 'Syncs share GitHub’s anonymous 60-per-hour limit.',
+      fix: 'Cloudflare: add the GITHUB_READ_TOKEN secret (guide step 3).',
+    },
+    {
+      name: 'Inbox buttons act on GitHub',
+      state: data.actions ? 'done' : 'todo',
+      note: data.actions ? 'Approve, reject, undo and rebuild run from here.' : 'The buttons open GitHub instead.',
+      fix: 'Cloudflare: add WCC_ENABLE_ACTIONS = yes and WCC_ACTIONS_TOKEN (guide step 3).',
+    },
+  ];
+}
+function handsOffPanel() {
+  const checks = handsOffChecks(),
+    done = checks.filter((c) => c.state === 'done').length;
+  if (done === checks.length)
+    return (
+      '<div class="callout">' +
+      icon('check', 17) +
+      '<span>Hands-off: the engines run and coordinate on their own. Only fact checks on new content come to you, in the Inbox.</span></div>'
+    );
+  return (
+    '<section class="panel hands-off">' +
+    titleRow('Hands-off setup', external(HANDS_OFF, 'Guide')) +
+    '<p class="meta">' +
+    done +
+    ' of ' +
+    checks.length +
+    ' done. Each check reads the engines’ own reports, so it turns green once the change has landed. By design, AEO drafts with new facts or on health, money and product pages still wait for your fact check.</p>' +
+    checks
+      .map(
+        (c) =>
+          '<div class="task"><div>' +
+          badge(...HANDS_BADGE[c.state]) +
+          '<h3>' +
+          esc(c.name) +
+          '</h3><small>' +
+          esc(c.note + (['todo', 'next'].includes(c.state) ? ' — ' + c.fix : '')) +
+          '</small></div></div>',
+      )
+      .join('') +
     '</section>'
   );
 }

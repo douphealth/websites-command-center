@@ -139,6 +139,36 @@ export function engineReport(engine, x) {
   }
   return null;
 }
+// AEO's own view of the coordination it depends on (data/connections.json): whether its saves take the shared page
+// locks, and whether it reads Index Engine's page claims for each site. Only AEO's verdicts are kept, never raw data.
+export function coordReport(x) {
+  if (!x || typeof x !== 'object') return null;
+  const l = x.shared_locks,
+    claims = Object.entries(x.index_engine && typeof x.index_engine === 'object' ? x.index_engine : {}).filter(
+      ([d, v]) => validSite(d) && typeof v === 'string',
+    );
+  return {
+    checked: /^\d{4}-\d{2}-\d{2}$/.test(x.checked) ? x.checked : null,
+    locks:
+      l && typeof l === 'object'
+        ? {
+            mode: ['observe', 'enforce', 'off'].includes(l.mode) ? l.mode : null,
+            configured: l.configured === true,
+            ready: l.ready === true,
+            writes: int(l.writes),
+            locked: int(l.locked_writes),
+            gaps: (Array.isArray(l.gaps) ? l.gaps : []).map((g) => clip(g, 160)).filter(Boolean).slice(0, 3),
+          }
+        : null,
+    claims: claims.length
+      ? {
+          sites: claims.length,
+          published: claims.filter(([, v]) => v.startsWith('Index Engine claims: published')).length,
+          note: clip(claims.find(([, v]) => !v.startsWith('Index Engine claims: published'))?.[1], 120) || null,
+        }
+      : null,
+  };
+}
 const FAILED = ['failure', 'timed_out', 'startup_failure', 'action_required'];
 const RUNNING = ['queued', 'in_progress', 'waiting', 'requested', 'pending'];
 const FILE = /^\.github\/workflows\/([\w.-]{1,80}\.ya?ml)$/;
@@ -171,10 +201,11 @@ export async function engineData(env, engine, t = now()) {
   // Without a read token, GitHub's anonymous 60/hour limit is shared by everyone on the same
   // Cloudflare egress address, so only the registered workflows are read.
   const discover = !!env.GITHUB_READ_TOKEN;
-  const [list, pulls, report] = await Promise.all([
+  const [list, pulls, report, coord] = await Promise.all([
     maybe(github(env, engine, 'actions/workflows?per_page=100')),
     maybe(github(env, engine, 'pulls?state=open&per_page=20')),
     PATHS[engine.id] ? maybe(raw(engine, head, PATHS[engine.id])) : null,
+    engine.id === 'aeo' ? maybe(raw(engine, head, 'data/connections.json')) : null,
   ]);
   const known = new Map();
   for (const w of Array.isArray(list?.workflows) ? list.workflows : []) {
@@ -213,6 +244,7 @@ export async function engineData(env, engine, t = now()) {
     committed,
     ci: flow(engine.ci)?.last || null,
     report: engineReport(engine, report),
+    ...(engine.id === 'aeo' ? { coord: coordReport(coord) } : {}),
     jobs: engine.jobs.map((file) => ({ file, state: flow(file)?.state ?? null, last: flow(file)?.last || null })),
     flows,
     discovered: discover && !!list,

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { engineData, health } from '../src/sources.js';
+import { coordReport, engineData, health } from '../src/sources.js';
 import { byId } from '../src/registry.js';
 
 const T = 1_800_000_000,
@@ -95,4 +95,38 @@ test('without a read token only registered workflows are read', async (t) => {
   assert.equal(v.flows[0].health, 'failing');
   assert.equal(v.flows[1].health, 'none');
   assert.ok(!seen.some((p) => p.includes('coord-publish')));
+});
+
+test('AEO’s coordination report keeps only its verdicts on locks and Index Engine claims', () => {
+  assert.equal(coordReport(null), null);
+  assert.deepEqual(
+    coordReport({
+      checked: '2026-12-17',
+      secrets_in_this_run: ['AEO_BYPASS_TOKEN'],
+      shared_locks: {
+        mode: 'observe',
+        configured: false,
+        writes: 322,
+        locked_writes: 0,
+        ready: false,
+        gaps: ['AEO_LOCKS_URL is not set', 'b', 'c', 'd'],
+      },
+      index_engine: {
+        'gearuptofit.com': 'Index Engine claims: published (updated 2026-12-17); doing on this site: nothing',
+        'frenchyfab.com': 'Index Engine claims: not published',
+        'evil.example': 'Index Engine claims: published',
+        'mysticaldigits.com': 42,
+      },
+    }),
+    {
+      checked: '2026-12-17',
+      locks: { mode: 'observe', configured: false, ready: false, writes: 322, locked: 0, gaps: ['AEO_LOCKS_URL is not set', 'b', 'c'] },
+      claims: { sites: 2, published: 1, note: 'Index Engine claims: not published' },
+    },
+  );
+  const odd = coordReport({ checked: '<b>', shared_locks: { mode: 'weird', ready: 'yes' }, index_engine: [] });
+  assert.equal(odd.checked, null);
+  assert.equal(odd.locks.mode, null);
+  assert.equal(odd.locks.ready, false);
+  assert.equal(odd.claims, null);
 });

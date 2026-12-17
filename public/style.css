@@ -881,6 +881,9 @@ summary {
 .task:hover {
   color: var(--accent);
 }
+.hands-off .task:hover {
+  color: inherit;
+}
 .rowitem small,
 .note small,
 td small {
