@@ -32,7 +32,7 @@ async function fixture(t) {
       write = init.method !== 'GET';
     assert.equal(u.host, 'api.github.com');
     assert.ok(u.pathname.startsWith('/repos/douphealth/aeo-optimization/'));
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'manual');
     assert.equal(
       init.headers.Authorization,
       'Bearer ' + (write ? env.WCC_ACTIONS_TOKEN : env.GITHUB_READ_TOKEN),
@@ -81,7 +81,8 @@ test('GitHub writes require distinct credentials, opt-in and action allowlist', 
       !controlsOn({ ...env, WCC_ACTIONS_TOKEN: env.GITHUB_READ_TOKEN }),
   );
   for (const p of [
-    { ...pause, action: 'dispatch' },
+    { ...pause, file: 'tests.yml', action: 'dispatch' },
+    { ...pause, action: 'merge' },
     { ...pause, file: '../other' },
     { ...pause, engine: 'unknown' },
     { ...pause, action: 'retry-ci' },
@@ -152,4 +153,17 @@ test('site and repository IDs are allowlisted; upstream errors are sanitized, ca
   assert.equal((await sync(db, env, 'aeo')).status, 'cached');
   assert.equal((await snapshot(db)).sources.aeo.value, null);
   assert.equal(model.reads, 1);
+});
+
+test('Workers-run code never uses fetch options the Cloudflare runtime rejects', async () => {
+  const { readFile, readdir } = await import('node:fs/promises');
+  const files = [
+    ...(await readdir(new URL('../src/', import.meta.url))).map((f) => new URL('../src/' + f, import.meta.url)),
+    new URL('../adapters/guard.mjs', import.meta.url),
+  ];
+  for (const f of files) {
+    const code = await readFile(f, 'utf8');
+    // Without the fetch_redirect_error flag workerd throws on redirect:'error' before any request.
+    assert.doesNotMatch(code, /redirect:\s*['"]error['"]/, f.pathname);
+  }
 });

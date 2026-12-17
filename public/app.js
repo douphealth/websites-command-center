@@ -191,7 +191,7 @@ async function sync(only) {
   let done = 0,
     failed = 0,
     cached = 0;
-  const keys = only ? [only] : [...data.engines.map((e) => e.id), ...data.core];
+  const keys = only ? [].concat(only) : [...data.engines.map((e) => e.id), ...data.core, 'radar'];
   const indicate = () => {
     $('#sync').disabled = true;
     $('#sync').innerHTML = icon('sync', 16) + ' ' + done + ' / ' + keys.length;
@@ -335,6 +335,141 @@ function kpi(label, n, glyph, sub) {
     '</div></div>'
   );
 }
+const runLink = (engine, id, text) => external(registry(engine).github + '/actions/runs/' + id, text);
+const writerName = (w) => ownerName(w.engine) + ' · ' + w.file.replace(/\.yml$/, '');
+const span2 = (s) => (s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h');
+function radarState() {
+  const r = val('radar');
+  if (!r || src('radar').problem) return null;
+  const live = r.writers.flatMap((w) => w.active.map((a) => ({ ...a, engine: w.engine, file: w.file })));
+  return {
+    r,
+    live,
+    writing: live.filter((a) => a.state === 'in_progress'),
+    unguarded: r.overlaps.filter((o) => o.guarded === 'no'),
+    unverified: r.overlaps.filter((o) => o.guarded === 'unverified'),
+  };
+}
+const protection = {
+  yes: ['Page locks', 'good'],
+  unverified: ['Unverified', 'warn'],
+  no: ['No shared lock', 'bad'],
+};
+function radarPanel() {
+  const refresh = btn('resync', 'Check now', 'radar', 'quiet'),
+    x = radarState();
+  if (!x)
+    return (
+      '<section class="panel">' +
+      titleRow('Conflict radar', refresh) +
+      empty(
+        src('radar').problem ? 'Radar unavailable' : 'Not checked yet',
+        src('radar').problem || 'Sync data to read live GitHub runs and the shared page-lock store.',
+      ) +
+      '</section>'
+    );
+  const { r, live, writing, unguarded, unverified } = x,
+    L = r.locks;
+  const level =
+    writing.length > 1
+      ? badge('Writers running together', 'bad')
+      : unguarded.length
+        ? badge(unguarded.length + ' unguarded overlaps', 'bad')
+        : unverified.length
+          ? badge('Overlaps to verify', 'warn')
+          : badge('No overlap seen', 'good');
+  return (
+    '<section class="panel" id="radar">' +
+    titleRow('Conflict radar', '<div class="flex">' + level + refresh + '</div>') +
+    '<p class="meta">AEO, Amazon Engine and Index Engine hold WordPress logins for the same sites. Evidence: GitHub run history of every writer workflow (' +
+    r.window / 3600 +
+    ' h) and the shared lock store amazon-optimization@ace-locks · checked ' +
+    stamp(r.checked) +
+    '.</p>' +
+    (writing.length > 1
+      ? '<div class="callout rose">' +
+        icon('warn', 17) +
+        '<span>' +
+        esc(writing.map(writerName).join(' and ')) +
+        ' are running at the same time. Pause one in Engines if they edit the same posts.</span></div>'
+      : '') +
+    '<div class="radar"><div><h3>Running now</h3>' +
+    (live.length
+      ? live
+          .map(
+            (a) =>
+              '<div class="kv"><span>' +
+              esc(writerName(a)) +
+              '</span><b>' +
+              runLink(a.engine, a.id, a.state.replace('_', ' ') + ' · ' + stamp(a.start)) +
+              '</b></div>',
+          )
+          .join('')
+      : '<p class="meta">No WordPress writer is queued or running.</p>') +
+    '</div><div><h3>Shared page locks</h3>' +
+    (L
+      ? keyValue('Lock changes · 24 h', fmt(L.day)) +
+        keyValue('Last lock change', L.last ? stamp(L.last) : 'None in history') +
+        keyValue(
+          'Lock writers · last ' + L.changes,
+          esc(L.actors.map((a) => (a.name === 'github-actions[bot]' ? 'ACE' : a.name) + ' ' + a.n).join(' · ') || 'None'),
+        ) +
+        (L.live.length
+          ? L.live
+              .map((h) =>
+                keyValue(
+                  'Held by ' + h.engine.toUpperCase() + ' · ' + h.scopes.join(', '),
+                  external(h.url, h.url.replace(/^https?:\/\//, '').slice(0, 48)) + '<small>until ' + stamp(h.expires) + '</small>',
+                ),
+              )
+              .join('')
+          : '<p class="meta">No page is locked right now.</p>')
+      : '<p class="meta">Lock store unavailable.</p>') +
+    '</div></div>' +
+    (L && L.other === 0
+      ? '<div class="callout amber">' +
+        icon('warn', 17) +
+        '<span><b>Only ACE takes shared page locks.</b> AEO and Index Engine saves skip the lock store, so an AEO fix can overwrite a post ACE is editing. Fix at source: add the AEO_LOCKS_URL and AEO_LOCKS_TOKEN secrets in aeo-optimization, then set its AEO_SHARED_LOCKS variable to enforce.</span>' +
+        external('https://github.com/douphealth/aeo-optimization/blob/main/.github/workflows/aeo-autopilot.yml', 'AEO setting') +
+        '</div>'
+      : '') +
+    '<h3>Overlapping writer runs</h3>' +
+    (r.overlaps.length
+      ? '<div class="scroll"><table><thead><tr><th>Started</th><th>Writers</th><th>Overlap</th><th>Protection</th></tr></thead><tbody>' +
+        r.overlaps
+          .map(
+            (o) =>
+              '<tr><td>' +
+              stamp(o.start) +
+              (o.live ? ' · live' : '') +
+              '</td><td>' +
+              runLink(o.a.engine, o.a.id, writerName(o.a)) +
+              '<small>' +
+              runLink(o.b.engine, o.b.id, writerName(o.b)) +
+              '</small></td><td>' +
+              span2(o.seconds) +
+              '</td><td>' +
+              badge(...protection[o.guarded]) +
+              '</td></tr>',
+          )
+          .join('') +
+        '</tbody></table></div>'
+      : empty('No overlapping writer runs', 'Within the runs read below. Skipped runs never reach a write.')) +
+    '<details><summary>Coverage</summary>' +
+    r.writers
+      .map((w) =>
+        keyValue(
+          writerName(w),
+          w.ok
+            ? fmt(w.ran) + ' executed runs since ' + date(w.since)
+            : badge('Unavailable', 'warn'),
+        ),
+      )
+      .join('') +
+    '<p class="meta">Same-group runs are serialized by GitHub and never counted. Overlap means both processes were live, not that they edited the same post.</p></details>' +
+    '</section>'
+  );
+}
 function overview() {
   const m = collective(data.sources, data.core, span);
   const candidates = opportunities(),
@@ -352,6 +487,14 @@ function overview() {
   const attention = data.ops.filter(
     (o) => o.phase === 'uncertain' || (o.phase === 'committing' && o.lease_until <= now()),
   );
+  const radar = radarState();
+  const clash = radar
+    ? [
+        radar.writing.length > 1 ? radar.writing.length + ' WordPress writers running at once' : '',
+        radar.unguarded.length ? radar.unguarded.length + ' unguarded writer overlaps in 72 h' : '',
+        radar.r.locks?.other === 0 ? 'AEO saves skip the shared page locks' : '',
+      ].filter(Boolean)
+    : [];
   return (
     '<section class="kpis">' +
     kpi('Organic clicks', fmt(m.clicks), 'point', change(m.clicks, m.priorClicks)) +
@@ -436,6 +579,17 @@ function overview() {
       )
       .join('') +
     '</div></section></div>' +
+    (clash.length
+      ? '<div class="callout ' +
+        (radar.writing.length > 1 ? 'rose' : 'amber') +
+        '">' +
+        icon('shield', 17) +
+        '<span>' +
+        esc(clash.join(' · ')) +
+        '</span>' +
+        linkButton('goto', 'Conflict radar', 'safety') +
+        '</div>'
+      : '') +
     (alerts.length || attention.length
       ? '<div class="callout amber">' +
         icon('warn', 17) +
@@ -694,6 +848,7 @@ function safety() {
     ' runners reported in the past 15 minutes</h2><p>Reservations guard clients that use this protocol. They do not stop independent schedulers, writes already started or direct WordPress edits.</p></div>' +
     gateBtn('all') +
     '</section>' +
+    radarPanel() +
     '<div class="two"><section class="panel">' +
     titleRow('Active reservations') +
     (data.ops.length
@@ -1028,18 +1183,28 @@ function engineView(id) {
       tag(w.state) +
       '</div>' +
       '<p>' +
-      esc(w.last ? stamp(w.last.date) + ' · ' + w.last.state : 'Not in recent run window') +
+      (w.last
+        ? runLink(id, w.last.id, stamp(w.last.date) + ' · ' + w.last.state.replace('_', ' '))
+        : 'Not in recent run window') +
+      (e.run?.[w.file]?.writes ? ' · writes WordPress' : '') +
       '</p>' +
-      (cmd ? '<p>Last request: ' + esc(cmd.state + ' · ' + cmd.detail) + '</p>' : '') +
+      (cmd ? '<p>Last request: ' + esc(cmd.action + ' · ' + cmd.state + ' · ' + cmd.detail) + '</p>' : '') +
       (data.actions && ['unknown', 'sending'].includes(cmd?.state)
         ? btn('review-external', 'Reconcile previous request', key)
-        : data.actions && allowed
-          ? btn(
-              'preview',
-              operation === 'disable' ? 'Review pause' : 'Review resume',
-              id + '|' + w.file + '|' + operation,
-              'subtle',
-            )
+        : data.actions
+          ? '<div class="flex">' +
+            (w.state === 'active' && e.run?.[w.file]
+              ? btn('preview', 'Review run now', id + '|' + w.file + '|dispatch', 'subtle')
+              : '') +
+            (allowed
+              ? btn(
+                  'preview',
+                  operation === 'disable' ? 'Review pause' : 'Review resume',
+                  id + '|' + w.file + '|' + operation,
+                  'quiet',
+                )
+              : '') +
+            '</div>'
           : '') +
       '</div>';
   }
@@ -1239,7 +1404,7 @@ async function act(type, v) {
           .map(
             ([k, s]) =>
               '<div class="rowitem"><b>' +
-              esc(k) +
+              esc(k === 'radar' ? 'Conflict radar' : registry(k)?.name || k) +
               '</b><p>' +
               esc(s.problem) +
               '</p>' +
@@ -1328,7 +1493,12 @@ async function act(type, v) {
             ? 'This disables future triggers for this workflow only. It does not stop a running job.'
             : action === 'enable'
               ? 'This re-enables all normal triggers. The next scheduled job may write live websites, submit URLs, or send messages under the source engine’s existing policies.'
-              : 'GitHub will retry failed CI jobs at the current commit. This consumes Actions minutes.';
+              : action === 'dispatch'
+                ? registry(engine).run[file].note +
+                  (registry(engine).run[file].writes
+                    ? ' Checked just now: no other WordPress writer is queued or running. The check repeats when you confirm.'
+                    : '')
+                : 'GitHub will retry failed CI jobs at the current commit. This consumes Actions minutes.';
       show(
         'preview',
         engine,
@@ -1336,6 +1506,16 @@ async function act(type, v) {
         keyValue('Repository', esc(registry(engine).repo)) +
           keyValue('Workflow', esc(file)) +
           keyValue('Main revision', esc(p.head.slice(0, 12))) +
+          (p.inputs && Object.keys(p.inputs).length
+            ? keyValue(
+                'Inputs',
+                esc(
+                  Object.entries(p.inputs)
+                    .map(([k, x]) => k + '=' + x)
+                    .join(' '),
+                ),
+              )
+            : '') +
           '<p class="callout amber">' +
           esc(warn) +
           '</p><p>Confirmation expires in 90 seconds.</p>' +
@@ -1345,7 +1525,9 @@ async function act(type, v) {
               ? 'Pause workflow'
               : action === 'enable'
                 ? 'Resume workflow'
-                : 'Retry failed CI',
+                : action === 'dispatch'
+                  ? 'Start run'
+                  : 'Retry failed CI',
             ticket.confirm,
           ),
       );
@@ -1420,7 +1602,8 @@ $('#detail').addEventListener('submit', async (e) => {
       response = await request('reconcile', { target: openId, ...values });
     }
     close();
-    if (refresh) await sync(refresh);
+    // A GitHub action changes the engine and possibly who is writing now.
+    if (refresh) await sync([refresh, 'radar']);
     await reload();
     toast(
       response.state

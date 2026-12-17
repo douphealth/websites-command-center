@@ -2,6 +2,10 @@
 
 The hub does not replace any engine's own safety checks, backups, rate budgets, manual approval or rollback. The dashboard reads six repositories but cannot intercept independent processes. A scheduler toggle is **not** a distributed lock. A heartbeat is **not** proof that every write path is guarded. Do not enable additional live writers on the strength of the dashboard alone.
 
+## What already exists between the engines
+
+Before installing any hub client, use **Coordination → Conflict radar**. It shows, from GitHub alone, which WordPress writers run now, which writer runs overlapped, and who writes to ACE's shared page-lock store (`amazon-optimization@ace-locks`). ACE's writers already refuse a live save without that lock. AEO joins the same store only when its `AEO_LOCKS_URL` and `AEO_LOCKS_TOKEN` secrets are set, and blocks on a held page only when `AEO_SHARED_LOCKS` is `enforce`. Turning that on is the highest-value step for simultaneous AEO and ACE runs. The engines own those settings; the hub only reports them.
+
 ## Per-engine rollout
 
 | Runner key | Repository | Before enabling any guarded operations |

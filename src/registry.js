@@ -27,7 +27,7 @@ export const ALL = [
     'amazon-optimization',
     'Affiliate integrity',
     'tests',
-    ['weekly-audit', 'daily-boxes'],
+    ['weekly-audit', 'daily-boxes', 'expiry-guard'],
     'https://amazon-optimization.pages.dev/',
     'Manual controls and recovery jobs are separate. Never infer earnings from clicks.',
   ],
@@ -73,6 +73,49 @@ export const ALL = [
   github: 'https://github.com/' + OWNER + '/' + repo,
 }));
 export const byId = Object.fromEntries(ALL.map((item) => [item.id, item]));
+// Workflows that hold WordPress credentials for the same core sites, with their GitHub
+// concurrency group. GitHub serializes runs that share a group; different groups can overlap.
+// ACE writers take page locks in amazon-optimization@ace-locks and make no live write without it.
+export const WRITERS = [
+  ['aeo', 'aeo-autopilot.yml', 'aeo-engine', null],
+  ['ace', 'daily-boxes.yml', 'wordpress-writes', 'ace'],
+  ['ace', 'weekly-audit.yml', 'wordpress-writes', 'ace'],
+  ['ace', 'expiry-guard.yml', 'ace-expiry-guard', 'ace'],
+  ['ace', 'control.yml', null, 'ace'],
+  ['index', 'hosted-runner.yml', 'hosted-runner', null],
+].map(([engine, file, group, locks]) => ({ engine, file, group, locks }));
+export const isWriter = (engine, file) => WRITERS.some((w) => w.engine === engine && w.file === file);
+// "Run now" is limited to these scheduler workflows, with fixed inputs. Each run does what a
+// scheduled run does under that engine's own gates, quotas and approvals. No free-form inputs.
+export const RUN = {
+  'index/hosted-runner.yml': {
+    note: 'Starts one hosted engine tick. It only acts when the HOSTED_RUNNER repository variable is set, and the dashboard lease keeps it from running beside the Windows runner.',
+  },
+  'aeo/aeo-autopilot.yml': {
+    inputs: { wake: 'true' },
+    note: 'Same as a scheduled wake-up: AEO runs only what is due now (morning chain or publish slot) and applies pending owner decisions. The fixer may save to WordPress.',
+  },
+  'aeo/aeo-tick.yml': { note: 'Re-arms AEO’s own wake-up clock. It changes no website.' },
+  'ace/daily-boxes.yml': {
+    note: 'Refreshes affiliate product boxes on WordPress under ACE page locks and its circuit breaker.',
+  },
+  'ace/weekly-audit.yml': {
+    note: 'Full affiliate audit. With WordPress logins it saves fixes and submits changed pages to IndexNow.',
+  },
+  'ace/expiry-guard.yml': {
+    note: 'Checks expiring affiliate placements and may update WordPress under ACE page locks.',
+  },
+  'links/autopilot.yml': {
+    note: 'One LinkForge autopilot pass. It may send outreach email within LinkForge’s own quotas, deduplication and approvals.',
+  },
+  'links/autopilot-waker.yml': { note: 'Wakes the LinkForge chain. It sends nothing itself.' },
+};
+for (const e of ALL)
+  e.run = Object.fromEntries(
+    e.jobs
+      .filter((file) => RUN[e.id + '/' + file])
+      .map((file) => [file, { note: RUN[e.id + '/' + file].note, writes: isWriter(e.id, file) }]),
+  );
 export const CORE = [
   'gearuptofit.com',
   'plantastichaven.com',

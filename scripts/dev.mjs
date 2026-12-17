@@ -12,6 +12,8 @@ const demo = process.argv.includes('--demo'),
   DB = localD1();
 const key = process.env.LOCAL_WCC_KEY || randomBytes(24).toString('hex');
 const env = { DB, WCC_ORIGIN: base, WCC_ADMIN_KEY: key };
+// Optional local read token (never a deployment secret here): avoids the 60/hour public limit.
+if (!demo && process.env.GITHUB_READ_TOKEN) env.GITHUB_READ_TOKEN = process.env.GITHUB_READ_TOKEN;
 if (demo) await seed(DB);
 const formats = {
   html: 'text/html',
