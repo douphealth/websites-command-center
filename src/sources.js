@@ -138,26 +138,83 @@ export function engineReport(engine, x) {
   }
   return null;
 }
-export async function engineData(env, engine) {
+const FAILED = ['failure', 'timed_out', 'startup_failure', 'action_required'];
+const RUNNING = ['queued', 'in_progress', 'waiting', 'requested', 'pending'];
+const FILE = /^\.github\/workflows\/([\w.-]{1,80}\.ya?ml)$/;
+// A failure older than this on a workflow that has not run since is history, not a live problem.
+const DORMANT = 30 * 86400;
+export function health(state, last, t) {
+  if (state && state !== 'active') return 'disabled';
+  if (!last?.state) return 'none';
+  if (RUNNING.includes(last.state)) return 'running';
+  if (FAILED.includes(last.state))
+    return Date.parse(last.date) / 1000 > t - DORMANT ? 'failing' : 'dormant';
+  return last.state === 'success' ? 'ok' : 'idle';
+}
+// GitHub's own failure notes for the failed job: usually the actionable reason (a missing secret,
+// a refused push), not the generic exit code.
+async function reasons(env, engine, runId) {
+  const jobs = await github(env, engine, 'actions/runs/' + runId + '/jobs?filter=latest&per_page=20');
+  const job = jobs?.jobs?.find((j) => FAILED.includes(j.conclusion) && int(j.id));
+  if (!job) return [];
+  const notes = await github(env, engine, 'check-runs/' + job.id + '/annotations?per_page=20');
+  const rank = { failure: 0, warning: 1, notice: 2 };
+  return (Array.isArray(notes) ? notes : [])
+    .filter((n) => typeof n?.message === 'string' && !/^Process completed with exit code \d+\.?$/.test(n.message))
+    .sort((a, b) => (rank[a.annotation_level] ?? 3) - (rank[b.annotation_level] ?? 3))
+    .slice(0, 2)
+    .map((n) => clip(n.message, 240));
+}
+export async function engineData(env, engine, t = now()) {
   const { head, committed } = await getHead(env, engine);
-  const [ci, runs, flows, pulls, report] = await Promise.all([
-    maybe(github(env, engine, 'actions/workflows/' + engine.ci + '/runs?branch=main&per_page=1')),
-    engine.jobs.length ? maybe(github(env, engine, 'actions/runs?branch=main&per_page=24')) : null,
-    engine.jobs.length ? maybe(github(env, engine, 'actions/workflows?per_page=100')) : null,
+  // Without a read token, GitHub's anonymous 60/hour limit is shared by everyone on the same
+  // Cloudflare egress address, so only the registered workflows are read.
+  const discover = !!env.GITHUB_READ_TOKEN;
+  const [list, pulls, report] = await Promise.all([
+    maybe(github(env, engine, 'actions/workflows?per_page=100')),
     maybe(github(env, engine, 'pulls?state=open&per_page=20')),
     PATHS[engine.id] ? maybe(raw(engine, head, PATHS[engine.id])) : null,
   ]);
-  const workflow = (file) => flows?.workflows?.find((w) => w.path === '.github/workflows/' + file);
+  const known = new Map();
+  for (const w of Array.isArray(list?.workflows) ? list.workflows : []) {
+    const file = FILE.exec(w?.path || '')?.[1];
+    if (file) known.set(file, { name: clip(w.name, 80) || file, state: clip(w.state, 32) || null });
+  }
+  const registered = [engine.ci, ...engine.jobs];
+  const files = [...new Set([...registered, ...(discover ? known.keys() : [])])].slice(0, 16);
+  const flows = await Promise.all(
+    files.map(async (file) => {
+      const r = await maybe(
+        github(env, engine, 'actions/workflows/' + file + '/runs?branch=main&per_page=1&exclude_pull_requests=true'),
+      );
+      const last = runSummary(r?.workflow_runs?.[0]),
+        state = known.get(file)?.state ?? null;
+      return {
+        file,
+        name: known.get(file)?.name || file,
+        state,
+        registered: registered.includes(file),
+        last,
+        health: r ? health(state, last, t) : 'unknown',
+      };
+    }),
+  );
+  // Reasons cost two reads per failing workflow, so they are capped.
+  await Promise.all(
+    flows
+      .filter((f) => f.health === 'failing')
+      .slice(0, 3)
+      .map(async (f) => (f.reasons = (await maybe(reasons(env, engine, f.last.id))) || [])),
+  );
+  const flow = (file) => flows.find((f) => f.file === file);
   return {
     head,
     committed,
-    ci: runSummary(ci?.workflow_runs?.[0]),
+    ci: flow(engine.ci)?.last || null,
     report: engineReport(engine, report),
-    jobs: engine.jobs.map((file) => ({
-      file,
-      state: clip(workflow(file)?.state, 32) || null,
-      last: runSummary(runs?.workflow_runs?.find((r) => r.path === '.github/workflows/' + file)),
-    })),
+    jobs: engine.jobs.map((file) => ({ file, state: flow(file)?.state ?? null, last: flow(file)?.last || null })),
+    flows,
+    discovered: discover && !!list,
     pulls: Array.isArray(pulls)
       ? pulls
           .slice(0, 20)
@@ -205,7 +262,7 @@ export async function sync(db, env, key, t = now()) {
   if (!gate) return { key, status: 'busy' };
   try {
     let value;
-    if (engine) value = await engineData(env, byId[key]);
+    if (engine) value = await engineData(env, byId[key], t);
     else if (key === 'radar') value = await radarData(env, t);
     else {
       const row = await one(db, "SELECT body,stamp,problem FROM source WHERE k='aeo'");

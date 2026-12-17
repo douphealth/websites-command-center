@@ -6,7 +6,7 @@ A private, single-owner dashboard for six separate website systems. Built for **
 | --- | --- |
 | Overview | Compare 7/28-day Google search windows, inspect coverage and AI referral sessions, see the next three decisions across different sites. |
 | Websites | Sort and filter 22 registered domains. Inspect page/query matches, indexation, AI referrals vs citations, backlinks, revenue-feed state, and revision-pinned sources. Nine core properties have search adapters. The other 13 are LinkForge-only. |
-| Engines | Inspect GitHub main commits, latest main CI and its actual commit, open PRs, selected workflow states, application reports and runner heartbeats. Open native consoles. Optional, narrowly scoped remote actions (run now, pause, resume, retry failed CI) are below. |
+| Engines | Inspect GitHub main commits, latest main CI and its actual commit, open PRs, the health of **every** workflow on main (with GitHub's own failure notes, e.g. a missing secret), application reports and runner heartbeats. Open native consoles. Optional, narrowly scoped remote actions (run now, pause, resume, retry failed CI) are below. |
 | Coordination | **Conflict radar**: which WordPress writers are running now, which writer runs actually overlapped in the last 72 hours, and who takes the shared page locks. Also reported overlaps, partner heartbeats and active reservations. Pause new reservations globally, per website or per engine. Reconcile uncertain effects with read-back evidence. |
 | Review queue | Save an evidence-backed suggestion with its baseline. One open review per URL. Start, dismiss or record completed work without publishing a change. |
 | Activity | Review and export the latest 120 events. No outbound automation runs on viewing a page. |
@@ -64,6 +64,8 @@ GitHub starts scheduled runs late or drops them, so the radar uses actual run in
 | [GrowthPilot AI](https://github.com/douphealth/growthpilot-ai) | Main, CI, PRs, native console and optional heartbeat. Its own application controls its runtime. |
 | [Hermes Control Plane](https://github.com/douphealth/alexios-hermes-control-plane) | Main, CI, PRs and optional heartbeat. Temporal, deployment and owner approvals remain separate. |
 
+**Workflow health** reads the latest run on `main` of every workflow in the six repositories, not only the registered schedulers, so a broken job outside the allowlist (for example a coordination publisher missing its secrets) still reaches the overview. A failure counts as live for 30 days; older ones show as history. For up to three failing workflows per engine the hub also reads GitHub's job annotations and shows the actionable lines. Without `GITHUB_READ_TOKEN` only the registered workflows are read, because anonymous GitHub limits are shared across Cloudflare's egress addresses; the overview says so.
+
 View status and operational evidence separately. A green CI badge does not prove a deployment or a working runner. The allowlist is in [src/registry.js](src/registry.js), not browser-supplied. Data sources are refreshed by **Sync data**, not a secret recurring job. The UI refreshes existing private state while visible. Metadata caches for 15 minutes; website reports for one hour. Public quotas may require an authenticated read token. [Measurement rules](docs/evidence.md).
 
 ## Run locally
@@ -75,7 +77,7 @@ npm run check
 npm run demo
 ```
 
-Open the loopback address in the console and use the randomly generated **local** key. The demo has synthetic data and no GitHub writes. `npm start` instead exercises the real GitHub **read** path with an ephemeral SQLite database and no production credentials. A full sync makes about 40 GitHub API reads, more than the public 60/hour allows twice; set a read-only `GITHUB_READ_TOKEN` in the shell environment for local runs. Stop the process to discard the local state. Demo files are excluded from the Pages output. Never expose the local preview server.
+Open the loopback address in the console and use the randomly generated **local** key. The demo has synthetic data and no GitHub writes. `npm start` instead exercises the real GitHub **read** path with an ephemeral SQLite database and no production credentials. A full sync makes about 55 GitHub API reads with a read token (about 40 without), close to the public 60/hour limit on its own; set a read-only `GITHUB_READ_TOKEN` in the shell environment for local runs. Stop the process to discard the local state. Demo files are excluded from the Pages output. Never expose the local preview server.
 
 ### Rehearsal and regression checks
 

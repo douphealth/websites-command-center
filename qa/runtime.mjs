@@ -53,8 +53,25 @@ function github(request) {
         { id: 77, status: 'in_progress', event: 'schedule', run_started_at: isoAt(T - 90), created_at: isoAt(T - 90), updated_at: isoAt(T - 5) },
       ],
     });
+  // One failing unregistered workflow whose reason comes from GitHub's job annotations.
+  if (u.pathname.endsWith('/coord-publish.yml/runs'))
+    return json({
+      total_count: 1,
+      workflow_runs: [
+        { id: 88, status: 'completed', conclusion: 'failure', event: 'schedule', head_sha: head, updated_at: isoAt(T - 60) },
+      ],
+    });
+  if (u.pathname.endsWith('/actions/runs/88/jobs')) return json({ jobs: [{ id: 99, conclusion: 'failure' }] });
+  if (u.pathname.endsWith('/check-runs/99/annotations'))
+    return json([
+      { annotation_level: 'failure', message: 'Process completed with exit code 1.' },
+      { annotation_level: 'warning', message: 'Add the repository secrets DASHBOARD_URL and ENGINE_TOKEN.' },
+    ]);
   if (u.pathname.endsWith('/runs')) return json({ total_count: 0, workflow_runs: [] });
-  if (u.pathname.endsWith('/workflows')) return json({ workflows: [] });
+  if (u.pathname.endsWith('/workflows'))
+    return json({
+      workflows: [{ id: 5, name: 'Publish coordination claims', path: '.github/workflows/coord-publish.yml', state: 'active' }],
+    });
   if (u.pathname.endsWith('/pulls')) return json([]);
   return new Response('missing', { status: 404 });
 }
@@ -71,6 +88,7 @@ const mf = new Miniflare(
         bindings: {
           WCC_ORIGIN: origin,
           WCC_ADMIN_KEY: key,
+          GITHUB_READ_TOKEN: 'read-' + crypto.randomUUID(),
           WCC_RUNNER_KEYS: JSON.stringify(keys),
           WCC_ENROLLMENT: JSON.stringify({
             aeo: { 'gearuptofit.com': ['content'] },
@@ -107,6 +125,9 @@ async function check() {
   assert.equal((await call('sync', { key: 'radar' })).status, 'updated');
   const synced = await call('state');
   assert.equal(synced.sources.index.value.head, head);
+  const coord = synced.sources.index.value.flows.find((f) => f.file === 'coord-publish.yml');
+  assert.equal(coord.health, 'failing');
+  assert.deepEqual(coord.reasons, ['Add the repository secrets DASHBOARD_URL and ENGINE_TOKEN.']);
   const radar = synced.sources.radar.value;
   assert.equal(synced.sources.radar.problem, null);
   assert.deepEqual(radar.locks.live.map((l) => [l.engine, l.url]), [['ace', 'https://gearuptofit.com/lock-check/']]);

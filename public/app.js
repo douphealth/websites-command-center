@@ -336,6 +336,59 @@ function kpi(label, n, glyph, sub) {
   );
 }
 const runLink = (engine, id, text) => external(registry(engine).github + '/actions/runs/' + id, text);
+// Workflow health from the last engine sync. Older cached snapshots only carry the CI run.
+const HEALTH = {
+  failing: ['Failing', 'bad'],
+  running: ['Running', 'warn'],
+  ok: ['Passing', 'good'],
+  idle: ['Skipped', 'muted'],
+  none: ['No run on main', 'muted'],
+  dormant: ['Old failure', 'muted'],
+  disabled: ['Disabled', 'warn'],
+  unknown: ['Unreadable', 'warn'],
+};
+const healthBadge = (h) => badge(...(HEALTH[h] || HEALTH.unknown));
+function flowsOf(id) {
+  const v = val(id);
+  if (!v || src(id).problem) return [];
+  if (Array.isArray(v.flows)) return v.flows;
+  const ci = v.ci ? [{ file: registry(id).ci, name: 'CI', last: v.ci, health: v.ci.state === 'failure' ? 'failing' : 'ok' }] : [];
+  return ci;
+}
+const failingFlows = () =>
+  data.engines.flatMap((e) =>
+    src(e.id).stamp >= now() - 6 * 3600
+      ? flowsOf(e.id)
+          .filter((f) => f.health === 'failing')
+          .map((f) => ({ ...f, engine: e.id }))
+      : [],
+  );
+function flowSummary(id) {
+  const flows = flowsOf(id);
+  if (!flows.length) return '—';
+  const failing = flows.filter((f) => f.health === 'failing').length;
+  return (
+    (failing ? badge(failing + ' failing', 'bad') + ' ' : '') +
+    fmt(flows.filter((f) => f.health === 'ok').length) +
+    ' passing · ' +
+    fmt(flows.length) +
+    (val(id).discovered ? ' on main' : ' registered')
+  );
+}
+function flowRow(id, f) {
+  return (
+    '<div class="rowitem"><div class="apart">' +
+    external(registry(id).github + '/actions/workflows/' + f.file, f.name || f.file) +
+    healthBadge(f.health) +
+    '</div><p>' +
+    (f.last ? runLink(id, f.last.id, stamp(f.last.date) + ' · ' + f.last.event + ' · ' + f.last.state.replace('_', ' ')) : 'No run on main') +
+    (f.state && f.state !== 'active' ? ' · ' + esc(f.state.replace('_', ' ')) : '') +
+    (registry(id).run?.[f.file]?.writes ? ' · writes WordPress' : '') +
+    '</p>' +
+    (f.reasons || []).map((r) => '<p class="reason">' + esc(r) + '</p>').join('') +
+    '</div>'
+  );
+}
 const writerName = (w) => ownerName(w.engine) + ' · ' + w.file.replace(/\.yml$/, '');
 const span2 = (s) => (s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h');
 function radarState() {
@@ -481,9 +534,7 @@ function overview() {
       return true;
     })
     .slice(0, 3);
-  const alerts = data.engines.filter(
-    (e) => !src(e.id).problem && src(e.id).stamp >= now() - 3600 && val(e.id)?.ci?.state === 'failure',
-  );
+  const alerts = failingFlows();
   const attention = data.ops.filter(
     (o) => o.phase === 'uncertain' || (o.phase === 'committing' && o.lease_until <= now()),
   );
@@ -562,7 +613,7 @@ function overview() {
       : '') +
     '</section><section class="panel">' +
     titleRow('Engine pulse', linkButton('goto', 'All engines', 'engines')) +
-    '<p class="meta">Latest main CI · not a runtime health check</p><div class="engine-list">' +
+    '<p class="meta">Latest main CI and failing workflows · not a runtime health check</p><div class="engine-list">' +
     data.engines
       .map(
         (e) =>
@@ -573,6 +624,9 @@ function overview() {
           '<b>' +
           e.name +
           '</b>' +
+          (alerts.some((f) => f.engine === e.id && f.file !== e.ci)
+            ? badge(alerts.filter((f) => f.engine === e.id && f.file !== e.ci).length + ' failing', 'bad')
+            : '') +
           ciBadge(e.id) +
           icon('next', 14) +
           '</button>',
@@ -590,18 +644,35 @@ function overview() {
         linkButton('goto', 'Conflict radar', 'safety') +
         '</div>'
       : '') +
-    (alerts.length || attention.length
+    (alerts.length
+      ? '<div class="callout rose">' +
+        icon('warn', 17) +
+        '<span>Failing on main: ' +
+        esc(
+          alerts
+            .slice(0, 3)
+            .map((f) => ownerName(f.engine) + ' · ' + (f.name || f.file))
+            .join(', ') + (alerts.length > 3 ? ' +' + (alerts.length - 3) : ''),
+        ) +
+        (alerts[0].reasons?.length ? '<small>' + esc(alerts[0].reasons.at(-1)) + '</small>' : '') +
+        '</span>' +
+        btn('engine', 'Inspect', alerts[0].engine, 'subtle') +
+        '</div>'
+      : '') +
+    (attention.length
       ? '<div class="callout amber">' +
         icon('warn', 17) +
         '<span>' +
-        [
-          alerts.length ? alerts.length + ' failed CI run(s) to inspect' : '',
-          attention.length ? attention.length + ' operation(s) to reconcile' : '',
-        ]
-          .filter(Boolean)
-          .join(' · ') +
-        '</span>' +
-        linkButton('goto', 'Review', attention.length ? 'safety' : 'engines') +
+        attention.length +
+        ' operation(s) to reconcile</span>' +
+        linkButton('goto', 'Review', 'safety') +
+        '</div>'
+      : '') +
+    (!data.readToken
+      ? '<div class="callout amber">' +
+        icon('lock', 17) +
+        '<span>No GitHub read token. Syncs share GitHub’s anonymous 60-per-hour limit with other Cloudflare traffic and only registered workflows are checked. Add a read-only <b>GITHUB_READ_TOKEN</b> secret.</span>' +
+        linkButton('settings', 'Setup') +
         '</div>'
       : '') +
     '<section class="panel"><div class="panel-top"><h2>Next decisions</h2>' +
@@ -808,6 +879,7 @@ function engines() {
           e.role +
           '</p>' +
           keyValue('Main revision', v ? external(e.github + '/commit/' + v.head, v.head.slice(0, 7)) : '—') +
+          keyValue('Workflows', flowSummary(e.id)) +
           keyValue(
             'Open pull requests',
             v?.pulls ? fmt(v.pulls.length) + (v.pulls.length === 20 ? '+' : '') : '—',
@@ -1169,7 +1241,17 @@ function engineView(id) {
     keyValue('Report', esc(reportText(e, v?.report))) +
     (v?.report ? keyValue('Recorded', stamp(v.report.stamp)) : '') +
     (src(id).problem ? '<div class="callout amber">' + esc(src(id).problem) + '</div>' : '') +
-    '<h3>GitHub workflows</h3>';
+    '<h3>Workflow health</h3>' +
+    '<p class="meta">Latest run of each workflow on main' +
+    (v && !v.discovered ? ' (registered workflows only: no read token)' : '') +
+    '.</p>' +
+    (flowsOf(id).length
+      ? [...flowsOf(id)]
+          .sort((a, b) => (a.health === 'failing' ? -1 : 0) - (b.health === 'failing' ? -1 : 0))
+          .map((f) => flowRow(id, f))
+          .join('')
+      : empty('Not loaded')) +
+    '<h3>Scheduler controls</h3>';
   for (const w of v?.jobs || []) {
     const operation = w.state === 'active' ? 'disable' : 'enable',
       key = id + '/' + w.file,

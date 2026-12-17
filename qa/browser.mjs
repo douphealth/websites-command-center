@@ -64,6 +64,7 @@ try {
     };
     await page.screenshot({ path: 'dashboard-' + width + '.png', fullPage: true });
     await fit('overview');
+    await page.locator('.callout').getByText('Failing on main').waitFor();
     await accessible('overview');
     await click('[data-act="metric"][data-value=impressions]');
     await click('[data-act="span"][data-value="7"]');
@@ -100,7 +101,9 @@ try {
     await nav('engines');
     await fit('engines');
     await click('[data-act="engine"]');
+    await page.locator('#drawer .reason').getByText('DASHBOARD_URL').waitFor();
     await fit('engine details');
+    await accessible('engine details');
     await click('[data-act="close"]');
     await nav('log');
     await fit('activity');
