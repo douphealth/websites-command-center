@@ -67,6 +67,22 @@ function github(request) {
       { annotation_level: 'failure', message: 'Process completed with exit code 1.' },
       { annotation_level: 'warning', message: 'Add the repository secrets DASHBOARD_URL and ENGINE_TOKEN.' },
     ]);
+  // One open ACE alert for the Inbox; the other engines have none.
+  if (u.pathname.endsWith('/issues'))
+    return json(
+      u.pathname.includes('/amazon-optimization/')
+        ? [
+            {
+              number: 38,
+              title: 'gearuptofit.com: 1 page(s) did worse after an edit',
+              labels: [{ name: 'ace-alert' }],
+              body: '**Warning** · since today\n\n1 page(s) on gearuptofit.com did worse.\n\n- https://gearuptofit.com/a/ (today)\n',
+              created_at: isoAt(T - 600),
+              updated_at: isoAt(T - 60),
+            },
+          ]
+        : [],
+    );
   if (u.pathname.endsWith('/runs')) return json({ total_count: 0, workflow_runs: [] });
   if (u.pathname.endsWith('/workflows'))
     return json({
@@ -123,11 +139,16 @@ async function check() {
   assert.equal((await call('state')).engines.length, 6);
   assert.equal((await call('sync', { key: 'index' })).status, 'updated');
   assert.equal((await call('sync', { key: 'radar' })).status, 'updated');
+  assert.equal((await call('sync', { key: 'inbox' })).status, 'updated');
   const synced = await call('state');
   assert.equal(synced.sources.index.value.head, head);
   const coord = synced.sources.index.value.flows.find((f) => f.file === 'coord-publish.yml');
   assert.equal(coord.health, 'failing');
   assert.deepEqual(coord.reasons, ['Add the repository secrets DASHBOARD_URL and ENGINE_TOKEN.']);
+  assert.deepEqual(
+    synced.sources.inbox.value.issues.map((x) => [x.engine, x.number, x.level, x.remedy, x.pages]),
+    [['ace', 38, 'warn', 'undo-change', ['https://gearuptofit.com/a/']]],
+  );
   const radar = synced.sources.radar.value;
   assert.equal(synced.sources.radar.problem, null);
   assert.deepEqual(radar.locks.live.map((l) => [l.engine, l.url]), [['ace', 'https://gearuptofit.com/lock-check/']]);
@@ -188,7 +209,7 @@ async function check() {
     423,
   );
   console.log(
-    'PASS workerd + D1: login, state, GitHub engine + conflict-radar sync (' +
+    'PASS workerd + D1: login, state, GitHub engine + conflict-radar + inbox sync (' +
       outbound.length +
       ' outbound reads), 10 claim race (1 winner/9 holds), 5 begin race (1 authorized), revision, read-back, owner gate and audit.',
   );

@@ -23,6 +23,16 @@ if (process.argv.includes('--d1-quota')) {
   const statement = { bind: () => statement, first: fail, all: fail, run: fail };
   env.DB = { prepare: () => statement, batch: fail };
 }
+// `--rehearse-actions` (with a read token) shows the decision and action flows on real data. The
+// actions token is a dummy and every GitHub write is refused here, so nothing reaches a repository.
+if (process.argv.includes('--rehearse-actions') && env.GITHUB_READ_TOKEN) {
+  Object.assign(env, { WCC_ENABLE_ACTIONS: 'yes', WCC_ACTIONS_TOKEN: 'rehearsal-' + randomBytes(16).toString('hex') });
+  const real = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) =>
+    (init.method || 'GET') === 'GET'
+      ? real(url, init)
+      : Promise.resolve(Response.json({ message: 'Local rehearsal: GitHub writes are blocked.' }, { status: 403 }));
+}
 const formats = {
   html: 'text/html',
   js: 'text/javascript',

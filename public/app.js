@@ -21,20 +21,22 @@ import {
 const $ = (s) => document.querySelector(s);
 const PAGES = {
   overview: ['Overview', 'grid'],
+  inbox: ['Inbox', 'check'],
   sites: ['Websites', 'globe'],
   engines: ['Engines', 'layers'],
   safety: ['Coordination', 'shield'],
-  queue: ['Review queue', 'check'],
   log: ['Activity', 'history'],
 };
 const title = {
   overview: 'Portfolio overview',
+  inbox: 'Inbox',
   sites: 'Website performance',
   engines: 'Engine control',
   safety: 'Coordination',
-  queue: 'Review queue',
   log: 'Activity log',
 };
+// The old review-queue address opens the Inbox, where that queue now lives.
+const pageOf = (k) => (k === 'queue' ? 'inbox' : Object.hasOwn(PAGES, k) ? k : 'overview');
 let data = null,
   page = 'overview',
   span = 28,
@@ -42,6 +44,7 @@ let data = null,
   syncing = false,
   filter = '',
   filterStatus = 'all',
+  level = 'all',
   sortKey = 'impressions',
   openType = '',
   openId = '',
@@ -138,7 +141,8 @@ async function request(path, body) {
 // This browser keeps the last synced sources, so the dashboard opens instantly and keeps
 // working when Cloudflare's daily database limit is reached. Cleared on sign-out.
 const CACHE = 'wcc-sources-v1';
-const TTL = (k) => (k === 'radar' ? 300 : data.engines.some((e) => e.id === k) ? 900 : 3600);
+const SHARED = ['radar', 'inbox'];
+const TTL = (k) => (SHARED.includes(k) ? 300 : data.engines.some((e) => e.id === k) ? 900 : 3600);
 function kept() {
   try {
     return JSON.parse(localStorage.getItem(CACHE)) || {};
@@ -166,12 +170,12 @@ function merged(server, keys) {
 const storageDown = () => data && data.storage && !data.storage.ok;
 async function reload() {
   const state = await request('state');
-  state.sources = merged(state.sources, [...state.engines.map((e) => e.id), ...state.core, 'radar']);
+  state.sources = merged(state.sources, [...state.engines.map((e) => e.id), ...state.core, ...SHARED]);
   data = state;
   keep();
   $('#login').hidden = true;
   $('#shell').hidden = false;
-  page = Object.hasOwn(PAGES, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+  page = pageOf(location.hash.slice(1));
   render();
 }
 async function bootstrap() {
@@ -194,7 +198,7 @@ async function bootstrap() {
       return;
     }
     await reload();
-    if (!rawTime() || storageDown()) await sync();
+    await (rawTime() ? freshen() : sync());
   } catch (e) {
     if ($('#auth').hidden) $('#auth-error').textContent = e.message;
   }
@@ -209,20 +213,28 @@ $('#auth').addEventListener('submit', async (e) => {
     await request('login', { key });
     await reload();
     $('#main').focus({ preventScroll: true });
-    if (!rawTime() || storageDown()) await sync();
+    await (rawTime() ? freshen() : sync());
   } catch (e) {
     $('#auth-error').textContent = e.message;
   } finally {
     button.disabled = false;
   }
 });
-async function sync(only) {
+// Sources past their refresh window are re-read in the background, so an open page stays current
+// without a click. Each source keeps its own window (5 min to 1 hour); failed ones wait for their retry.
+const allKeys = () => [...data.engines.map((e) => e.id), ...data.core, ...SHARED];
+function freshen() {
+  if (!data || syncing) return;
+  const stale = allKeys().filter((k) => !(src(k).stamp > now() - TTL(k)) && !(src(k).retry > now()));
+  if (stale.length) return sync(stale.length > 6 ? undefined : stale, true);
+}
+async function sync(only, quiet = false) {
   if (syncing || !data) return;
   syncing = true;
   let done = 0,
     failed = 0,
     cached = 0;
-  const keys = only ? [].concat(only) : [...data.engines.map((e) => e.id), ...data.core, 'radar'];
+  const keys = only ? [].concat(only) : allKeys();
   const indicate = () => {
     $('#sync').disabled = true;
     $('#sync').innerHTML = icon('sync', 16) + ' ' + done + ' / ' + keys.length;
@@ -261,7 +273,8 @@ async function sync(only) {
     await Promise.all([worker(), worker(), worker()]);
     if (data) {
       await reload();
-      toast(
+      if (!quiet || failed)
+        toast(
         failed
           ? failed + ' sources unavailable. Last good observations are marked.'
           : cached === keys.length
@@ -277,7 +290,7 @@ async function sync(only) {
 }
 function render() {
   if (!data) return;
-  const tasks = activeTasks().length;
+  const waiting = needsYou() + activeTasks().length;
   $('#nav').innerHTML = Object.entries(PAGES)
     .map(
       ([key, [name, glyph]]) =>
@@ -290,7 +303,7 @@ function render() {
         '>' +
         icon(glyph) +
         name +
-        (key === 'queue' && tasks ? '<i>' + tasks + '</i>' : '') +
+        (key === 'inbox' && waiting ? '<i>' + waiting + '</i>' : '') +
         '</a>',
     )
     .join('');
@@ -317,11 +330,11 @@ function render() {
     '</small>';
   const issues = Object.values(data.sources).filter((r) => r.problem).length;
   const subtitle = {
-    overview: 'Search demand, engine status and the next decisions to make.',
+    overview: 'Search demand, engine status and what is waiting for you.',
+    inbox: 'Everything the six engines ask of you, from their own GitHub issues. Decide here; the engine does the work.',
     sites: 'Search Console windows, inspection coverage and LinkForge observations.',
     engines: 'Check code, schedules and runtime evidence separately.',
     safety: 'One owner per capability. One active writer per resolved post.',
-    queue: 'Record review decisions without triggering a live site change.',
     log: 'Owner decisions, GitHub actions and participating runner events.',
   };
   $('#main').innerHTML =
@@ -369,7 +382,7 @@ function render() {
         '</div>'
       : '') +
     '</div>' +
-    { overview, sites, engines, safety, queue, log }[page]();
+    { overview, inbox, sites, engines, safety, log }[page]();
 }
 function kpi(label, n, glyph, sub) {
   return (
@@ -611,6 +624,7 @@ function overview() {
       '<small>28 days · ' + m.aiCount + ' sites · not citations</small>',
     ) +
     '</section>' +
+    waitingPanel() +
     '<div class="two"><section class="panel">' +
     titleRow(
       'Search trend',
@@ -724,7 +738,7 @@ function overview() {
         '</div>'
       : '') +
     '<section class="panel"><div class="panel-top"><h2>Next decisions</h2>' +
-    linkButton('goto', 'Review queue', 'queue') +
+    linkButton('goto', 'Inbox', 'inbox') +
     '</div><p class="meta">One priority per site. Evidence is dated; recommendations are not forecasts.</p>' +
     (top.length
       ? '<div class="ideas">' + top.map(idea).join('') + '</div>'
@@ -733,6 +747,42 @@ function overview() {
     '<section class="panel">' +
     titleRow('Websites', linkButton('goto', 'See all ' + data.sites.length, 'sites')) +
     table(siteRows(data.core).slice(0, 5)) +
+    '</section>'
+  );
+}
+// The top of the Inbox on the overview: what needs a decision, newest first.
+function waitingPanel() {
+  if (!val('inbox')) return '';
+  const items = inboxItems(),
+    drafts = items.find((x) => x.kind === 'drafts' && x.drafts?.count),
+    urgent = items.filter((x) => x.level === 'act' && x.kind !== 'drafts'),
+    rows = [
+      ...(drafts ? [[badge('Needs you', 'bad'), drafts.drafts.count + ' AEO drafts to approve or reject', 'AEO']] : []),
+      ...urgent
+        .slice(0, drafts ? 3 : 4)
+        .map((x) => [badge('Needs you', 'bad'), x.title, ownerName(x.engine) + (x.summary ? ' · ' + x.summary.slice(0, 140) : '')]),
+    ],
+    rest = urgent.length - (rows.length - (drafts ? 1 : 0));
+  return (
+    '<section class="panel waiting">' +
+    titleRow('Waiting for you', linkButton('goto', 'Open inbox', 'inbox')) +
+    (rows.length
+      ? rows
+          .map(
+            ([level, text, who]) =>
+              '<button class="task" data-act="goto" data-value="inbox"><div>' +
+              level +
+              '<h3>' +
+              esc(text) +
+              '</h3><small>' +
+              esc(who) +
+              '</small></div>' +
+              icon('next') +
+              '</button>',
+          )
+          .join('') +
+        (rest > 0 ? '<p class="meta">+' + rest + ' more need you · ' + items.filter((x) => x.level === 'warn').length + ' warnings</p>' : '')
+      : empty('Nothing needs you right now', items.length + ' open engine notices are in the Inbox.')) +
     '</section>'
   );
 }
@@ -1067,11 +1117,176 @@ function safety() {
     '</div></section>'
   );
 }
+// ---- Inbox: what the engines ask of the owner, read from their own GitHub issues ----
+// A decision here does exactly what the owner would do on GitHub: post AEO's one-line command
+// on its issue, or start ACE's control workflow for one page. The engine does the work.
+const LEVEL = { act: ['Needs you', 'bad'], warn: ['Warning', 'warn'], info: ['Info', 'muted'] };
+const inboxItems = () => val('inbox')?.issues || [];
+const needsYou = () => inboxItems().filter((x) => x.level === 'act').length;
+const issueUrl = (x) => registry(x.engine).github + '/issues/' + x.number;
+const OPS = {
+  'undo-change': [
+    'Undo the edit',
+    'ACE restores this page from its backup taken before the engine’s edit, then purges the cache. An engine product box on the page is removed with it.',
+  ],
+  'rebuild-box': [
+    'Rebuild the box',
+    'ACE rebuilds this page’s Amazon product box with fresh product data and saves the page.',
+  ],
+};
+const ask = (label, value, kind = 'subtle') => btn('ask', label, value, kind);
+// The latest request sent from here for any of these targets replaces the buttons for a day,
+// until the engine updates its issue. A refused request shows why and offers the buttons again.
+function choose(targets, buttons) {
+  const c = data.commands.filter((r) => targets.includes(r.target)).sort((a, b) => b.stamp - a.stamp)[0];
+  if (c && ['sending', 'unknown'].includes(c.state))
+    return data.actions ? btn('review-external', 'Reconcile', c.target, 'quiet') : badge('Outcome uncertain', 'warn');
+  if (c && c.state !== 'rejected' && c.stamp > now() - 86400) return badge('Sent ' + stamp(c.stamp), 'good');
+  return (c?.state === 'rejected' ? '<small class="refused">GitHub refused: ' + esc(c.detail) + '</small>' : '') + buttons;
+}
+// A switch both ways (pause and resume) keeps its buttons and shows the last request under them.
+function lastRequest(targets) {
+  const c = data.commands.filter((r) => targets.includes(r.target)).sort((a, b) => b.stamp - a.stamp)[0];
+  if (!c) return '';
+  return (
+    '<p class="meta">Last request: ' +
+    esc(c.target.split(':').pop() + ' · ' + c.state + ' · ') +
+    stamp(c.stamp) +
+    '</p>' +
+    (data.actions && ['sending', 'unknown'].includes(c.state) ? btn('review-external', 'Reconcile', c.target, 'quiet') : '')
+  );
+}
+function draftsPanel(x) {
+  const d = x.drafts,
+    on = (c) => 'aeo/issue/' + x.number + ':' + c,
+    cmd = (c) => 'comment|' + x.number + '|' + c;
+  return (
+    '<section class="panel" id="drafts">' +
+    titleRow('AEO drafts · ' + d.count + ' waiting', external(issueUrl(x), 'Open on GitHub')) +
+    '<p class="meta">Changes AEO prepared for live pages and will not make without you. Open each before/after and check the facts, then approve or reject. AEO applies approvals through its own checks and keeps a rollback.</p>' +
+    (d.items.length > 1
+      ? '<div class="flex">' + choose([on('/approve-all')], ask('Approve all ' + d.items.length, cmd('/approve-all'), 'primary')) + '</div>'
+      : '') +
+    (d.items
+      .map(
+        (it) =>
+          '<div class="rowitem"><div class="apart">' +
+          domain(it.site) +
+          '<small>' +
+          esc(it.kind) +
+          '</small></div><p class="break"><b>' +
+          esc(it.path) +
+          '</b></p>' +
+          (it.why ? '<p>' + esc(it.why) + '</p>' : '') +
+          '<div class="flex">' +
+          (it.preview ? external(it.preview, 'Before / after') : '') +
+          choose(
+            [on('/approve ' + it.n), on('/reject ' + it.n), on('/approve-all')],
+            ask('Approve', cmd('/approve ' + it.n)) + ask('Reject', cmd('/reject ' + it.n), 'quiet'),
+          ) +
+          '</div></div>',
+      )
+      .join('') || empty('Draft list not readable here', 'Open the issue on GitHub to decide.')) +
+    '</section>'
+  );
+}
+function notice(x) {
+  const op = x.remedy && OPS[x.remedy];
+  return (
+    '<article class="rowitem notice">' +
+    '<div class="apart"><div class="flex">' +
+    badge(...LEVEL[x.level]) +
+    '<small>' +
+    esc(ownerName(x.engine) + (x.site ? ' · ' + x.site : '')) +
+    '</small></div><small>' +
+    (x.updated ? 'updated ' + date(x.updated) : '') +
+    '</small></div><h3>' +
+    esc(x.title) +
+    '</h3>' +
+    (x.summary ? '<p>' + esc(x.summary) + '</p>' : '') +
+    (x.fix ? '<p class="fix"><b>Engine’s fix:</b> ' + esc(x.fix) + '</p>' : '') +
+    (x.latest ? '<p class="fix"><b>Latest · ' + date(x.latest.date) + ':</b> ' + esc(x.latest.text) + '</p>' : '') +
+    (x.pages.length
+      ? '<details><summary>' +
+        x.pages.length +
+        (x.pages.length === 1 ? ' page' : ' pages') +
+        (op ? ' · ' + op[0].toLowerCase() + ' from here' : '') +
+        '</summary>' +
+        x.pages
+          .map(
+            (u) =>
+              '<div class="page-row">' +
+              external(u, u.replace(/^https:\/\/[^/]+/, '')) +
+              (op ? choose(['ace/control:' + x.remedy + ':' + u], ask(op[0], 'control|' + x.remedy + '|' + u, 'quiet')) : '') +
+              '</div>',
+          )
+          .join('') +
+        '</details>'
+      : '') +
+    '<div class="flex">' +
+    external(issueUrl(x), x.kind === 'inbox' ? 'Answer on GitHub' : 'Open on GitHub') +
+    (x.site ? btn('site', 'Site details', x.site, 'quiet') : '') +
+    '</div></article>'
+  );
+}
+function inbox() {
+  const s = src('inbox'),
+    items = inboxItems(),
+    shown = items.filter((x) => level === 'all' || x.level === level),
+    count = (l) => items.filter((x) => x.level === l).length,
+    alerts = failingFlows();
+  return (
+    (s.problem ? '<div class="callout amber">Inbox refresh failed: ' + esc(s.problem) + '</div>' : '') +
+    (!data.actions && items.length
+      ? '<div class="callout">' +
+        icon('lock', 17) +
+        '<span>Deciding from here is off: every item links to its GitHub issue instead. To approve, reject or undo from this page, turn on GitHub actions.</span>' +
+        linkButton('settings', 'How') +
+        '</div>'
+      : '') +
+    (items
+      .filter((x) => x.kind === 'drafts' && x.drafts)
+      .map(draftsPanel)
+      .join('')) +
+    (alerts.length
+      ? '<section class="panel">' +
+        titleRow('Failing workflows', badge(alerts.length + ' on main', 'bad')) +
+        alerts.map((f) => flowRow(f.engine, f)).join('') +
+        '</section>'
+      : '') +
+    '<section class="panel">' +
+    titleRow(
+      'Engine alerts',
+      '<div class="seg compact" aria-label="Show alerts">' +
+        [
+          ['all', 'All ' + items.filter((x) => x.kind !== 'drafts').length],
+          ['act', 'Needs you ' + count('act')],
+          ['warn', 'Warnings ' + count('warn')],
+        ]
+          .map(
+            ([k, label]) =>
+              '<button data-act="level" data-value="' + k + '" aria-pressed="' + (level === k) + '">' + esc(label) + '</button>',
+          )
+          .join('') +
+        '</div>',
+    ) +
+    '<p class="meta">' +
+    (s.stamp ? 'Open issues read ' + stamp(s.stamp) + ' · ' : 'Not synced yet · ') +
+    'the engines open, update and close these themselves.' +
+    (val('inbox')?.unread?.length ? ' Not readable: ' + esc(val('inbox').unread.map(ownerName).join(', ')) + '.' : '') +
+    '</p>' +
+    (shown.filter((x) => x.kind !== 'drafts').map(notice).join('') ||
+      empty(val('inbox') ? 'Nothing here' : 'Not loaded', val('inbox') ? 'No open engine alerts at this level.' : 'Sync data to read the engines’ issues.')) +
+    '</section>' +
+    queue()
+  );
+}
 function queue() {
   const candidates = opportunities();
   return (
     '<section class="panel">' +
-    titleRow('My decisions', badge(activeTasks().length + ' open')) +
+    titleRow('Saved for review', badge(activeTasks().length + ' open')) +
+    '<p class="meta">Your private review notes. Saving one changes nothing on a website.</p>' +
     (data.tasks.length
       ? data.tasks
           .map(
@@ -1187,12 +1402,29 @@ function siteView(s) {
     c = v?.coverage,
     a = v?.visibility,
     b = linkData(s),
-    report = val('links')?.report;
+    report = val('links')?.report,
+    notes = inboxItems().filter((x) => x.site === s),
+    aeoInbox = inboxItems().find((x) => x.kind === 'inbox'),
+    aeoCmd = (c) => 'aeo/issue/' + aeoInbox?.number + ':' + c;
   const html =
     '<div class="apart">' +
     external('https://' + s + '/', 'Open website') +
     gateBtn('site:' + s) +
     '</div>' +
+    (notes.length
+      ? '<h3>Open engine notices · ' +
+        notes.length +
+        '</h3>' +
+        notes.map((x) => '<p>' + badge(...LEVEL[x.level]) + ' ' + external(issueUrl(x), x.title) + '</p>').join('') +
+        linkButton('goto', 'Decide in the Inbox', 'inbox')
+      : '') +
+    (data.core.includes(s) && aeoInbox
+      ? '<h3>AEO on this site</h3><p class="meta">Pause stops AEO’s writing on this site only, until you resume it. Sent as your comment on AEO’s inbox issue.</p><div class="flex">' +
+        ask('Pause AEO here', 'comment|' + aeoInbox.number + '|/pause ' + s, 'quiet') +
+        ask('Resume AEO here', 'comment|' + aeoInbox.number + '|/resume ' + s, 'quiet') +
+        '</div>' +
+        lastRequest([aeoCmd('/pause ' + s), aeoCmd('/resume ' + s)])
+      : '') +
     (src(s).problem ? '<div class="callout amber">Refresh failed: ' + esc(src(s).problem) + '</div>' : '') +
     (v
       ? '<h3>Search Console · ' +
@@ -1357,14 +1589,73 @@ function engineView(id) {
       .join('') || empty(v?.pulls ? 'No open pull requests' : 'Not loaded'));
   show('engine', id, e.name, html);
 }
-const confirmForm = (act, text, phrase) =>
+// One click confirms what the drawer shows; the server still checks the phrase, the 90-second
+// ticket and the live GitHub state again. `attest` adds a required check for a live-site change.
+const confirmForm = (act, text, phrase, attest = '') =>
   '<form data-form="' +
   act +
-  '"><label for="confirm">Type <code>' +
+  '">' +
+  (attest ? '<label class="check"><input type="checkbox" name="checked" required> ' + esc(attest) + '</label>' : '') +
+  '<input type="hidden" name="confirm" value="' +
   esc(phrase) +
-  '</code></label><input id="confirm" name="confirm" required autocomplete="off"><button type="submit" class="btn primary wide">' +
+  '"><button type="submit" class="btn primary wide">' +
   esc(text) +
   '</button></form>';
+// What a decision does, in the engine's own terms.
+function decisionText(p) {
+  if (p.action === 'control') return OPS[p.op][1];
+  const verb = p.command.slice(1).split(' ')[0];
+  return {
+    'approve-all':
+      'AEO reads this comment within a few minutes and records your fact check for every draft in the list. Its reply on the issue shows word for word what will change; its next writing run applies it. A draft changed since it was listed is refused.',
+    approve:
+      'AEO reads this comment within a few minutes and records your fact check. Its reply on the issue shows word for word what will change; its next writing run applies it. A draft changed since it was listed is refused.',
+    reject: 'AEO reads this comment within a few minutes, drops the draft and replies on the issue. Nothing on the site changes.',
+    pause: 'AEO stops all writing on this site until you resume it.',
+    resume: 'AEO writes on this site again on its next run, under its usual checks.',
+    done: 'AEO marks this item done.',
+    dismiss: 'AEO dismisses this item.',
+  }[verb];
+}
+function askView(p) {
+  const repo = registry(p.engine).repo;
+  const where =
+    p.action === 'comment'
+      ? keyValue('Repository', esc(repo)) +
+        keyValue('Comment on', external(registry(p.engine).github + '/issues/' + p.issue, '#' + p.issue)) +
+        keyValue('Comment', '<code>' + esc(p.command) + '</code>')
+      : keyValue('Repository', esc(repo)) +
+        keyValue('Workflow', 'control.yml · ' + esc(p.op)) +
+        keyValue('Page', external(p.url, p.url.replace(/^https:\/\//, '')));
+  const list = (p.drafts || [])
+    .map((d) => '<p class="break">' + domain(d.site) + ' <b>' + esc(d.path) + '</b><br><small>' + esc(d.kind) + '</small></p>')
+    .join('');
+  const verb = p.action === 'comment' ? p.command.slice(1).split(' ')[0] : p.op;
+  const attest = {
+    approve: 'I opened the before/after and checked the facts',
+    'approve-all': 'I opened every before/after in this list and checked the facts',
+    'undo-change': 'I opened the page and confirmed the problem is live',
+    'rebuild-box': 'I opened the page and confirmed the product box is missing',
+  }[verb];
+  const label = {
+    approve: 'Approve',
+    'approve-all': 'Approve ' + (p.drafts?.length || '') + ' drafts',
+    reject: 'Reject',
+    pause: 'Pause AEO on this site',
+    resume: 'Resume AEO on this site',
+  }[verb];
+  return (
+    where +
+    (list ? '<h3>Drafts in this decision · read from the live issue</h3>' + list : '') +
+    '<p class="callout amber">' +
+    esc(decisionText(p)) +
+    (p.action === 'control'
+      ? ' Checked just now: AEO and Index Engine are not writing; it is checked again when you confirm. ACE takes its own page lock and checks the address against its sites first.'
+      : '') +
+    '</p><p class="meta">Confirmation expires in 90 seconds. The result is recorded in Activity.</p>' +
+    confirmForm('execute', label || OPS[p.op]?.[0] || 'Confirm', ticket.confirm, attest)
+  );
+}
 function reviewIdea(value) {
   const [site] = value.split('|'),
     o = opportunities(site).find((o) => site + '|' + o.key === value);
@@ -1499,6 +1790,10 @@ async function act(type, v) {
       await sync(v);
       if (data) engineView(v);
       break;
+    case 'level':
+      level = v;
+      render();
+      break;
     case 'span':
       span = Number(v);
       render();
@@ -1555,6 +1850,13 @@ async function act(type, v) {
         '<p>GitHub reads use six fixed repositories. Caches last 15 minutes for engine metadata and one hour for site reports. No WordPress or model credentials are required.</p>' +
           keyValue('GitHub read token', data.readToken ? 'Configured' : 'Public rate limit') +
           keyValue('Action control', data.actions ? 'Enabled' : 'Disabled') +
+          (data.actions
+            ? ''
+            : '<h3>Turn on decisions and actions</h3><p>In Cloudflare, open the Pages project → Settings → Variables and Secrets (Production) and add:</p>' +
+              keyValue('WCC_ENABLE_ACTIONS', '<code>yes</code>') +
+              keyValue('WCC_ACTIONS_TOKEN', 'a new fine-grained GitHub token') +
+              '<p>Create the token for <b>douphealth</b>, only the six engine repositories, with <b>Actions: Read and write</b> and <b>Issues: Read and write</b>. Then retry the latest deployment. Every action still asks you to confirm first.</p>' +
+              external('https://github.com/settings/personal-access-tokens/new', 'Create the token')) +
           '<p>Each runner needs a separate key and must call the reservation service at the actual write boundary. A heartbeat alone does not provide mutual exclusion.</p><div class="flex">' +
           external(
             'https://github.com/douphealth/websites-command-center#deploy-on-cloudflare-pages',
@@ -1666,13 +1968,28 @@ async function act(type, v) {
       );
       break;
     }
+    case 'ask': {
+      const [kind, a, b] = v.split('|');
+      if (!data.actions) {
+        await act('settings');
+        break;
+      }
+      ticket = await request(
+        'preview',
+        kind === 'comment'
+          ? { engine: 'aeo', action: 'comment', issue: Number(a), command: b }
+          : { engine: 'ace', action: 'control', op: a, url: b },
+      );
+      show('preview', ticket.plan.engine, 'Confirm decision', askView(ticket.plan));
+      break;
+    }
     case 'review-external':
       show(
         'reconcile',
         v,
         'Confirm external review',
-        '<p>Inspect the source workflow on GitHub first. This unlocks the control after an ambiguous reply; it does not repeat the action.</p>' +
-          confirmForm('reconcile', 'Recheck state', 'REVIEWED ' + v),
+        '<p>Inspect the result on GitHub first. This unlocks the control after an ambiguous reply; it does not repeat the action.</p>' +
+          confirmForm('reconcile', 'Recheck state', 'REVIEWED ' + v, 'I checked the outcome on GitHub'),
       );
       break;
     case 'export': {
@@ -1735,8 +2052,8 @@ $('#detail').addEventListener('submit', async (e) => {
       response = await request('reconcile', { target: openId, ...values });
     }
     close();
-    // A GitHub action changes the engine and possibly who is writing now.
-    if (refresh) await sync([refresh, 'radar']);
+    // A GitHub action changes the engine, possibly who is writing now, and its open issues.
+    if (refresh) await sync([refresh, ...SHARED]);
     await reload();
     toast(
       response.state
@@ -1783,8 +2100,7 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('hashchange', () => {
   if (!data) return;
-  const k = location.hash.slice(1);
-  page = Object.hasOwn(PAGES, k) ? k : 'overview';
+  page = pageOf(location.hash.slice(1));
   close();
   render();
   window.scrollTo(0, 0);
@@ -1806,6 +2122,8 @@ setInterval(() => {
     !syncing &&
     !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
   )
-    reload().catch(fail);
+    reload()
+      .then(freshen)
+      .catch(fail);
 }, 60000);
 bootstrap();
