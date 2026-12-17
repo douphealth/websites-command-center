@@ -44,6 +44,33 @@ export async function seed(db, t = now()) {
       ci,
       report,
       jobs: e.jobs.map((file) => ({ file, state: 'active', last: ci })),
+      // Synthetic workflow health: one failing CI and one failing unregistered scheduler with its reason.
+      flows: [
+        {
+          file: e.ci,
+          name: 'CI',
+          state: 'active',
+          registered: true,
+          last: ci,
+          health: ci.state === 'failure' ? 'failing' : 'ok',
+          ...(ci.state === 'failure' ? { reasons: ['Synthetic: 2 tests failed in the smoke suite.'] } : {}),
+        },
+        ...e.jobs.map((file) => ({ file, name: file, state: 'active', registered: true, last: ci, health: 'ok' })),
+        ...(e.id === 'index'
+          ? [
+              {
+                file: 'coord-publish.yml',
+                name: 'Publish coordination claims',
+                state: 'active',
+                registered: false,
+                last: { ...ci, id: 2, state: 'failure', event: 'schedule' },
+                health: 'failing',
+                reasons: ['Synthetic: add the repository secrets DASHBOARD_URL and ENGINE_TOKEN.'],
+              },
+            ]
+          : []),
+      ],
+      discovered: true,
       pulls: [],
     });
   }

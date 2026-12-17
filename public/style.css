@@ -1578,3 +1578,16 @@ body:has(dialog[open]) {
   color: var(--muted);
   font-weight: 450;
 }
+.rowitem .reason {
+  padding: 8px 10px;
+  border-left: 3px solid var(--error);
+  background: var(--hover);
+  border-radius: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.callout > span small {
+  display: block;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
