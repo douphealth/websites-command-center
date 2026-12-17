@@ -135,9 +135,40 @@ async function request(path, body) {
   if (!r.ok || result.error) throw new Error(result.error || 'Request failed.');
   return result;
 }
+// This browser keeps the last synced sources, so the dashboard opens instantly and keeps
+// working when Cloudflare's daily database limit is reached. Cleared on sign-out.
+const CACHE = 'wcc-sources-v1';
+const TTL = (k) => (k === 'radar' ? 300 : data.engines.some((e) => e.id === k) ? 900 : 3600);
+function kept() {
+  try {
+    return JSON.parse(localStorage.getItem(CACHE)) || {};
+  } catch {
+    return {};
+  }
+}
+function keep() {
+  try {
+    const good = Object.fromEntries(
+      Object.entries(data.sources).filter(([, v]) => v?.value && Number.isFinite(v.stamp)),
+    );
+    localStorage.setItem(CACHE, JSON.stringify(good));
+  } catch {
+    /* storage full or disabled: the dashboard still works without it */
+  }
+}
+function merged(server, keys) {
+  const out = { ...server };
+  for (const [k, v] of Object.entries(kept()))
+    if (keys.includes(k) && v?.value && Number.isFinite(v.stamp) && !(out[k]?.stamp >= v.stamp))
+      out[k] = { stamp: v.stamp, value: v.value, problem: null, retry: 0, busy: 0 };
+  return out;
+}
+const storageDown = () => data && data.storage && !data.storage.ok;
 async function reload() {
   const state = await request('state');
+  state.sources = merged(state.sources, [...state.engines.map((e) => e.id), ...state.core, 'radar']);
   data = state;
+  keep();
   $('#login').hidden = true;
   $('#shell').hidden = false;
   page = Object.hasOwn(PAGES, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
@@ -163,7 +194,7 @@ async function bootstrap() {
       return;
     }
     await reload();
-    if (!rawTime()) await sync();
+    if (!rawTime() || storageDown()) await sync();
   } catch (e) {
     if ($('#auth').hidden) $('#auth-error').textContent = e.message;
   }
@@ -178,7 +209,7 @@ $('#auth').addEventListener('submit', async (e) => {
     await request('login', { key });
     await reload();
     $('#main').focus({ preventScroll: true });
-    if (!rawTime()) await sync();
+    if (!rawTime() || storageDown()) await sync();
   } catch (e) {
     $('#auth-error').textContent = e.message;
   } finally {
@@ -199,7 +230,15 @@ async function sync(only) {
   indicate();
   async function collect(key) {
     try {
-      const r = await request('sync', { key });
+      if (storageDown() && src(key).stamp > now() - TTL(key)) {
+        cached++;
+        return;
+      }
+      const r = await request('sync', { key, pin: val('aeo')?.head });
+      if (r.status === 'live' && r.value) {
+        data.sources[key] = { stamp: r.stamp, value: r.value, problem: null, retry: 0, busy: 0 };
+        keep();
+      }
       if (r.status === 'unavailable') failed++;
       if (r.status === 'cached') cached++;
     } catch {
@@ -288,6 +327,15 @@ function render() {
   $('#main').innerHTML =
     (data.demo
       ? '<div class="callout amber">Isolated demo · all numbers are simulated · external writes disabled</div>'
+      : '') +
+    (storageDown()
+      ? '<div class="callout amber">' +
+        icon('history', 17) +
+        '<span>' +
+        (data.storage.code === 'D1_DAILY_QUOTA_EXCEEDED'
+          ? 'Cloudflare’s free daily database limit is used up until ' + stamp(data.storage.retryAt) + '.'
+          : 'The database is unavailable right now.') +
+        ' You are seeing live GitHub data and this browser’s last copy. Holds, review queue and GitHub actions return when it resets.</span></div>'
       : '') +
     (gated('all')
       ? '<div class="callout amber">New hub reservations are paused. Work already started and independent jobs may still run.</div>'
@@ -1439,6 +1487,9 @@ async function act(type, v) {
     }
     case 'logout':
       await request('logout', {});
+      try {
+        localStorage.removeItem(CACHE);
+      } catch {}
       lock();
       break;
     case 'sync':

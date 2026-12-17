@@ -13,8 +13,8 @@ import {
   check,
   error,
 } from './registry.js';
-import { one, ready, snapshot, run, stmt, cleanup } from './store.js';
-import { sync } from './sources.js';
+import { one, ready, snapshot, run, cleanup } from './store.js';
+import { sync, load } from './sources.js';
 import { runner, setGate, resolve } from './coordination.js';
 import { controlsOn, preview, execute, reconcile, queue, decide } from './commands.js';
 
@@ -78,40 +78,114 @@ function config(env, url) {
     missing.push('WCC_ORIGIN');
   return missing;
 }
+// Owner sessions are signed, not stored: signing in and viewing never wait on D1, so the shared
+// free-tier database quota cannot lock the owner out. 90 days, renewed daily while in use.
+// Sign-out revokes the session in D1 when it is reachable; rotating WCC_ADMIN_KEY revokes all.
+export const SESSION_TTL = 90 * 86400;
+const RENEW_AFTER = 86400;
+const encoder = new TextEncoder();
+let signer = null;
+async function signingKey(secret) {
+  if (signer?.[0] !== secret)
+    signer = [
+      secret,
+      await crypto.subtle.importKey(
+        'raw',
+        encoder.encode('wcc-session-v1|' + secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign', 'verify'],
+      ),
+    ];
+  return signer[1];
+}
+async function issue(env, sid, t) {
+  const body = 'v1.' + (t + SESSION_TTL) + '.' + sid;
+  const sig = await crypto.subtle.sign('HMAC', await signingKey(env.WCC_ADMIN_KEY), encoder.encode(body));
+  return body + '.' + [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function verify(env, token, t) {
+  const m = /^v1\.(\d{10})\.([0-9a-f]{32})\.([0-9a-f]{64})$/.exec(token || '');
+  if (!m || Number(m[1]) <= t || Number(m[1]) > t + SESSION_TTL) return null;
+  const sig = new Uint8Array(m[3].match(/../g).map((h) => parseInt(h, 16)));
+  const ok = await crypto.subtle.verify(
+    'HMAC',
+    await signingKey(env.WCC_ADMIN_KEY),
+    sig,
+    encoder.encode('v1.' + m[1] + '.' + m[2]),
+  );
+  return ok ? { exp: Number(m[1]), sid: m[2] } : null;
+}
+// Used only when D1 cannot record attempts. Keys are long random secrets; this still slows guessing.
+const attempts = new Map();
+function memoryAttempt(ip, t) {
+  let x = attempts.get(ip);
+  if (!x || x.until <= t) x = { attempt: 0, until: t + 600 };
+  x.attempt++;
+  if (attempts.size > 500) attempts.clear();
+  attempts.set(ip, x);
+  return x.attempt;
+}
 async function auth(req, env, body, t) {
   const db = env.DB;
   const ip = await hash((req.headers.get('cf-connecting-ip') || 'local') + '|' + env.WCC_ADMIN_KEY);
-  const turn = await one(
-    db,
-    `INSERT INTO throttle(ip,attempt,until) VALUES(?,1,?) ON CONFLICT(ip) DO UPDATE SET
+  let attempt,
+    stored = true;
+  try {
+    await ready(db);
+    attempt = (
+      await one(
+        db,
+        `INSERT INTO throttle(ip,attempt,until) VALUES(?,1,?) ON CONFLICT(ip) DO UPDATE SET
     attempt=CASE WHEN until<=? THEN 1 ELSE attempt+1 END,until=CASE WHEN until<=? THEN ? ELSE until END RETURNING attempt`,
-    ip,
-    t + 600,
-    t,
-    t,
-    t + 600,
-  );
-  check(turn.attempt <= 8, 429, 'Try again in ten minutes.');
+        ip,
+        t + 600,
+        t,
+        t,
+        t + 600,
+      )
+    ).attempt;
+  } catch {
+    stored = false;
+    attempt = memoryAttempt(ip, t);
+  }
+  check(attempt <= 8, 429, 'Try again in ten minutes.');
   check(await sameSecret(body.key, env.WCC_ADMIN_KEY), 401, 'Sign-in failed.');
-  const token = id() + id(),
-    digest = await hash(token + ':' + env.WCC_ADMIN_KEY);
-  await db.batch([
-    stmt(db, 'DELETE FROM throttle WHERE ip=?', ip),
-    stmt(db, 'INSERT INTO auth(digest,expiry) VALUES(?,?)', digest, t + 28800),
-  ]);
-  await cleanup(db, t);
-  return reply({ ok: true }, 200, { 'Set-Cookie': cookie(token, 28800) });
+  attempts.delete(ip);
+  if (stored)
+    try {
+      await run(db, 'DELETE FROM throttle WHERE ip=?', ip);
+      await cleanup(db, t);
+    } catch {
+      /* housekeeping only */
+    }
+  const token = await issue(env, id().replace(/-/g, ''), t);
+  return reply({ ok: true }, 200, { 'Set-Cookie': cookie(token, SESSION_TTL) });
 }
 async function session(request, env, t) {
-  const token = (request.headers.get('cookie') || '').match(
-    /(?:^|;\s*)__Host-wcc=([0-9a-f-]{72})(?:;|$)/,
-  )?.[1];
-  check(token, 401, 'Please sign in.');
-  const digest = await hash(token + ':' + env.WCC_ADMIN_KEY);
-  const session = await one(env.DB, 'SELECT expiry FROM auth WHERE digest=? AND expiry>?', digest, t);
-  check(session, 401, 'Session expired.');
-  return digest;
+  const token = (request.headers.get('cookie') || '').match(/(?:^|;\s*)__Host-wcc=([^;\s]{1,200})/)?.[1];
+  const s = await verify(env, token, t);
+  check(s, 401, 'Session expired. Sign in again.');
+  const actor = await hash(s.sid + ':' + env.WCC_ADMIN_KEY);
+  let storage = null;
+  try {
+    await ready(env.DB);
+    // auth holds signed-out session IDs until their signed expiry.
+    check(!(await one(env.DB, 'SELECT 1 AS r FROM auth WHERE digest=?', actor)), 401, 'Signed out.');
+  } catch (e) {
+    if (e.status === 401) throw e;
+    // D1 unusable: read-only viewing continues; every write below still needs D1 and fails closed.
+    storage = e;
+  }
+  return { ...s, actor, storage };
 }
+function storageNote(e) {
+  if (!e) return { ok: true };
+  if (isDailyD1Limit(e))
+    return { ok: false, code: 'D1_DAILY_QUOTA_EXCEEDED', retryAt: resetAt().toISOString() };
+  return { ok: false, code: 'STORAGE_UNAVAILABLE' };
+}
+const EMPTY = { sources: {}, gates: [], runners: [], ops: [], history: [], tasks: [], commands: [], recent: [] };
 function runners(env) {
   try {
     return JSON.parse(env.WCC_RUNNER_KEYS || '{}') || {};
@@ -182,35 +256,63 @@ async function dispatch(request, env) {
       'Same-origin owner request required.',
     );
   else check(path === 'state', 405, 'Use POST.');
-  if (path === 'login' && request.method === 'POST') {
-    await ready(db);
-    return auth(request, env, await bodyOf(request), t);
-  }
+  if (path === 'login' && request.method === 'POST') return auth(request, env, await bodyOf(request), t);
   if (!request.headers.has('cookie')) error(401, 'Please sign in.');
-  await ready(db);
-  const actor = await session(request, env, t);
+  const s = await session(request, env, t),
+    actor = s.actor;
   if (path === 'state' && request.method === 'GET') {
-    const snapshotData = await snapshot(db);
-    return reply({
-      stamp: t,
-      engines: ALL,
-      sites: SITES,
-      core: CORE,
-      owners: OWNER_FOR,
-      grants: permissions(env),
-      readToken: !!env.GITHUB_READ_TOKEN,
-      actions: controlsOn(env),
-      ...snapshotData,
-    });
+    let storage = s.storage,
+      snapshotData = EMPTY;
+    if (!storage)
+      try {
+        snapshotData = await snapshot(db);
+      } catch (e) {
+        storage = e;
+      }
+    const renew =
+      s.exp - t < SESSION_TTL - RENEW_AFTER ? { 'Set-Cookie': cookie(await issue(env, s.sid, t), SESSION_TTL) } : {};
+    return reply(
+      {
+        stamp: t,
+        engines: ALL,
+        sites: SITES,
+        core: CORE,
+        owners: OWNER_FOR,
+        grants: permissions(env),
+        readToken: !!env.GITHUB_READ_TOKEN,
+        actions: controlsOn(env),
+        storage: storageNote(storage),
+        ...snapshotData,
+      },
+      200,
+      renew,
+    );
   }
   check(request.method === 'POST', 405, 'Use POST.');
   const data = await bodyOf(request);
-  switch (path) {
-    case 'logout':
-      await run(db, 'DELETE FROM auth WHERE digest=?', actor);
-      return reply({ ok: true }, 200, { 'Set-Cookie': cookie('', 0) });
-    case 'sync':
+  if (path === 'logout') {
+    if (!s.storage)
+      try {
+        await run(db, 'INSERT OR REPLACE INTO auth(digest,expiry) VALUES(?,?)', actor, s.exp);
+      } catch {
+        /* the cookie is still cleared on this device */
+      }
+    return reply({ ok: true }, 200, { 'Set-Cookie': cookie('', 0) });
+  }
+  if (path === 'sync') {
+    // Without D1 the owner still sees current data: read GitHub now and let the browser keep it.
+    const live = async () => ({ key: data.key, status: 'live', stamp: t, value: await load(env, data.key, t, data.pin) });
+    if (s.storage) return reply(await live());
+    try {
       return reply(await sync(db, env, data.key, t));
+    } catch (e) {
+      if (e.status) throw e;
+      return reply(await live());
+    }
+  }
+  // Everything else writes or must be audited: it needs D1 and fails closed without it.
+  if (s.storage) throw s.storage;
+  switch (path) {
     case 'gate':
       return reply(await setGate(db, data, t));
     case 'resolve':
@@ -239,12 +341,13 @@ function isDailyD1Limit(error) {
   }
   return false;
 }
+const resetAt = () => new Date((Math.floor(Date.now() / 86400000) + 1) * 86400000);
 export async function handle(request, env) {
   try {
     return await dispatch(request, env);
   } catch (e) {
     if (isDailyD1Limit(e)) {
-      const reset = new Date((Math.floor(Date.now() / 86400000) + 1) * 86400000);
+      const reset = resetAt();
       return reply(
         {
           error: 'Cloudflare reached its account-wide daily database limit. This is not a sign-in key error.',
