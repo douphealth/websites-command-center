@@ -2,6 +2,7 @@
 import { ALL, CORE, SITES, WRITERS, now } from '../src/registry.js';
 import { ready, run } from '../src/store.js';
 import { summary, dateAt } from '../src/signals.js';
+import { issueItem } from '../src/inbox.js';
 export async function seed(db, t = now()) {
   await ready(db);
   const end = dateAt(new Date(t * 1000).toISOString(), -2),
@@ -74,6 +75,39 @@ export async function seed(db, t = now()) {
       pulls: [],
     });
   }
+  // Synthetic engine issues, parsed by the same reader as the live ones.
+  const iso = new Date((t - 3600) * 1000).toISOString();
+  await save('inbox', {
+    checked: t,
+    unread: [],
+    issues: [
+      issueItem('aeo', {
+        number: 4242,
+        title: 'AEO drafts (demo)',
+        labels: [{ name: 'aeo-drafts' }],
+        updated_at: iso,
+        body:
+          '**2 drafts wait for you** (demo).\n\n' +
+          ['/demo-guide/', '/demo-review/']
+            .map((p, i) => '**' + (i + 1) + '.** ' + CORE[0] + ' · `' + p + '` · Refresh\n   - id `r-demo-' + (i + 1) + '-20261201`\n   - why: Synthetic demonstration draft.\n')
+            .join(''),
+      }),
+      issueItem('ace', {
+        number: 4343,
+        title: CORE[0] + ': 1 page(s) did worse after an edit',
+        labels: [{ name: 'ace-alert' }],
+        updated_at: iso,
+        body: '**Warning** · since demo\n\n1 page(s) on ' + CORE[0] + ' did worse after an engine edit (demo).\n\n- https://' + CORE[0] + '/demo-guide/ (demo)\n',
+      }),
+      issueItem('links', {
+        number: 4444,
+        title: 'LinkForge: site_failing (demo)',
+        labels: [{ name: 'linkforge-alert' }],
+        updated_at: iso,
+        body: '**' + CORE[1] + ': 3 of 90 URLs answered HTTP 503 (demo).**\n\n**Fix:** Fix the site itself first.\n\n<!-- linkforge-alert {"level":"action"} -->',
+      }),
+    ],
+  });
   // Synthetic conflict evidence: one unguarded AEO/ACE overlap and one live ACE page lock.
   await save('radar', {
     checked: t,

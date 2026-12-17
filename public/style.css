@@ -1591,3 +1591,63 @@ body:has(dialog[open]) {
   margin-top: 3px;
   overflow-wrap: anywhere;
 }
+/* Inbox */
+.notice h3 {
+  margin: 10px 0 4px;
+  line-height: 1.35;
+}
+.notice p,
+.notice .fix {
+  overflow-wrap: anywhere;
+}
+.fix {
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--hover);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.page-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink);
+}
+.page-row a {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.page-row .btn {
+  flex-shrink: 0;
+  font-size: 12px;
+  min-height: 36px;
+}
+.refused {
+  color: var(--error);
+  flex-basis: 100%;
+}
+label.check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-weight: 550;
+}
+form label.check input {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+}
+.waiting .task h3 {
+  font-size: 14px;
+}
+.waiting .badge {
+  margin-right: 6px;
+}

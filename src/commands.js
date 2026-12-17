@@ -1,8 +1,9 @@
-import { byId, safeEngine, check, clip, now, id, error, int, hash, CORE, RUN, isWriter } from './registry.js';
+import { byId, safeEngine, check, clip, now, id, error, int, hash, CORE, SITES, RUN, isWriter, canonical } from './registry.js';
 import { stmt, one, run } from './store.js';
 import { fresh } from './signals.js';
 import { getHead, github, runSummary, sha } from './sources.js';
 import { ACTIVE, activeWriters } from './radar.js';
+import { drafts } from './inbox.js';
 
 export function controlsOn(env) {
   return (
@@ -10,15 +11,88 @@ export function controlsOn(env) {
     Boolean(env.WCC_ACTIONS_TOKEN && env.GITHUB_READ_TOKEN && env.WCC_ACTIONS_TOKEN !== env.GITHUB_READ_TOKEN)
   );
 }
-const phrase = (plan) => (plan.action === 'dispatch' ? 'RUN' : plan.action.toUpperCase()) + ' ' + plan.engine;
+// What the owner confirms: RUN, DISABLE, APPROVE, UNDO-CHANGE … followed by the repository.
+const phrase = (plan) =>
+  (plan.action === 'dispatch'
+    ? 'RUN'
+    : plan.action === 'comment'
+      ? plan.command.slice(1).split(' ')[0].toUpperCase()
+      : plan.action === 'control'
+        ? plan.op.toUpperCase()
+        : plan.action.toUpperCase()) +
+  ' ' +
+  plan.engine;
 const label = (w) => byId[w.engine].name + ' ' + w.file.replace(/\.yml$/, '');
 // No free-form mutations: only exact workflow files from registry.js. "Run now" is limited to
 // the scheduler workflows in RUN with fixed inputs, and never starts a WordPress writer while
 // another writer is queued or running, or while a hub hold covers the engine.
-async function inspect(db, env, { engine: engineId, file, action }) {
+// Owner decisions the engines already accept, with no free text:
+// AEO reads one-line commands from the owner's issue comments (aeo/comment_control.py);
+// ACE's control.yml runs one page action for an address it checks against its own sites.yaml.
+const DRAFTS = /^\/(approve-all|(approve|reject) \d{1,4}(,\d{1,4})*)$/;
+const AEO_LINE = /^\/(done|dismiss) \d{1,6}$|^\/(pause|resume) ([a-z0-9.-]{4,60})$/;
+// The two page remedies ACE's own alerts name: restore the backup from before an edit, rebuild a lost box.
+export const ACE_OPS = { 'undo-change': true, 'rebuild-box': true };
+async function engineCommand(db, env, engine, input) {
+  let plan;
+  if (input.action === 'comment') {
+    check(engine.id === 'aeo', 403, 'That action is not permitted.');
+    const issue = int(input.issue),
+      command = typeof input.command === 'string' ? input.command.trim() : '';
+    const site = AEO_LINE.exec(command)?.[3];
+    check(issue && issue < 1e7, 400, 'Unknown issue.');
+    check(DRAFTS.test(command) || (AEO_LINE.test(command) && (!site || SITES.includes(site))), 403, 'That command is not permitted.');
+    const x = await github(env, engine, 'issues/' + issue);
+    check(x?.number === issue && !x.pull_request && x.state === 'open', 409, 'That issue is closed or changed. Refresh first.');
+    let picked = null;
+    if (DRAFTS.test(command)) {
+      check((x.labels || []).some((l) => l?.name === 'aeo-drafts'), 409, 'Draft decisions only apply on an AEO drafts issue.');
+      // The drafts the numbers name now, read from the live issue: shown before confirming and
+      // compared again on confirm, so a list AEO rewrote in between is never decided by position.
+      const list = drafts(x.body);
+      const nums = command === '/approve-all' ? list.items.map((d) => d.n) : command.split(' ')[1].split(',').map(Number);
+      picked = [...new Set(nums)].map((n) => list.items.find((d) => d.n === n));
+      check(
+        picked.length && picked.every(Boolean) && (command !== '/approve-all' || list.count === list.items.length),
+        409,
+        'That draft list changed. Refresh first.',
+      );
+      picked = picked.map((d) => ({ n: d.n, site: d.site, path: d.path, kind: d.kind, id: d.id }));
+    }
+    // One target per command, so deciding several drafts in a row is not blocked by the first.
+    plan = { engine: 'aeo', action: 'comment', issue, command, drafts: picked, target: 'aeo/issue/' + issue + ':' + command, head: clip(x.updated_at, 30) || 'open' };
+  } else {
+    check(engine.id === 'ace' && Object.hasOwn(ACE_OPS, input.op), 403, 'That action is not permitted.');
+    let url = '';
+    if (ACE_OPS[input.op]) {
+      let u = null;
+      try {
+        u = new URL(input.url);
+      } catch {
+        error(400, 'Enter the full page address.');
+      }
+      const site = u.hostname.replace(/^www\./, '');
+      check(CORE.includes(site), 400, 'Use a page on one of the nine core sites.');
+      canonical(u.href, site);
+      url = 'https://' + u.hostname + u.pathname;
+    }
+    const wf = await github(env, engine, 'actions/workflows/control.yml');
+    check(wf?.path === '.github/workflows/control.yml' && int(wf.id) && wf.state === 'active', 409, 'ACE control workflow is not active.');
+    // AEO and Index Engine saves do not take ACE's page locks.
+    const busy = (await activeWriters(env, now())).filter((w) => w.engine !== 'ace');
+    check(!busy.length, 409, [...new Set(busy.map(label))].join(', ') + ' is writing to the same WordPress sites now. Start this after it finishes.');
+    plan = { engine: 'ace', action: 'control', op: input.op, url, workflow: wf.id, target: 'ace/control:' + input.op + (url ? ':' + url : ''), head: 'active' };
+  }
+  const previous = await one(db, 'SELECT * FROM commands WHERE target=?', plan.target);
+  check(!['sending', 'unknown'].includes(previous?.state), 409, 'Prior result uncertain. Reconcile against GitHub first.');
+  return plan;
+}
+async function inspect(db, env, input) {
+  const { engine: engineId, file, action } = input;
   check(controlsOn(env), 403, 'GitHub Actions controls are not enabled.');
   check(safeEngine(engineId), 400, 'Unknown repository.');
   const engine = byId[engineId];
+  if (action === 'comment' || action === 'control') return engineCommand(db, env, engine, input);
   const retry = action === 'retry-ci',
     dispatch = action === 'dispatch';
   check(
@@ -185,6 +259,19 @@ export async function execute(db, env, actor, { ticket, confirm }, t = now()) {
       } catch {
         /* the read-back is informational; the dispatch itself was accepted */
       }
+    } else if (p.action === 'comment') {
+      const c = await github(env, engine, 'issues/' + p.issue + '/comments', 'POST', true, { body: p.command });
+      sent = true;
+      state = 'accepted';
+      detail = 'comment ' + (int(c?.id) || 'posted') + ' · AEO replies on the issue';
+    } else if (p.action === 'control') {
+      await github(env, engine, 'actions/workflows/' + p.workflow + '/dispatches', 'POST', true, {
+        ref: 'main',
+        inputs: { action: p.op, url: p.url, request_id: ticket, requested_by: 'dashboard' },
+      });
+      sent = true;
+      state = 'accepted';
+      detail = 'started ' + p.op;
     } else {
       await github(env, engine, 'actions/workflows/' + p.workflow + '/' + p.action, 'PUT', true);
       sent = true;
@@ -214,7 +301,7 @@ export async function execute(db, env, actor, { ticket, confirm }, t = now()) {
       p.target,
       ticket,
     ),
-    stmt(db, "UPDATE source SET stamp=0,retry=0,busy=0,sync_id=NULL WHERE k IN (?,'radar')", p.engine),
+    stmt(db, "UPDATE source SET stamp=0,retry=0,busy=0,sync_id=NULL WHERE k IN (?,'radar','inbox')", p.engine),
     stmt(
       db,
       "INSERT INTO history(stamp,actor,action,target,detail) VALUES(?,'github',?,?,?)",
@@ -236,13 +323,18 @@ export async function reconcile(db, env, { target, confirm }, t = now()) {
     t - 120,
   );
   check(rec, 409, 'Wait two minutes and verify the external outcome before reconciling.');
-  const [key, file] = target.split('/');
-  check(safeEngine(key) && [byId[key].ci, ...byId[key].jobs].includes(file));
-  const wf = await github(env, byId[key], 'actions/workflows/' + file);
-  check(wf.path === '.github/workflows/' + file);
+  // A comment or a page action has no state to read back here: the owner checked it on GitHub.
+  const outside = /^(aeo\/issue\/\d+:|ace\/control:)/.test(target);
+  let wf = { state: 'reviewed on GitHub' };
+  if (!outside) {
+    const [key, file] = target.split('/');
+    check(safeEngine(key) && [byId[key].ci, ...byId[key].jobs].includes(file));
+    wf = await github(env, byId[key], 'actions/workflows/' + file);
+    check(wf.path === '.github/workflows/' + file);
+  }
   const state =
-    (rec.action === 'disable' && wf.state === 'disabled_manually') ||
-    (rec.action === 'enable' && wf.state === 'active')
+    !outside &&
+    ((rec.action === 'disable' && wf.state === 'disabled_manually') || (rec.action === 'enable' && wf.state === 'active'))
       ? 'verified'
       : 'reviewed';
   const [updated] = await db.batch([

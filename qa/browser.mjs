@@ -79,8 +79,15 @@ try {
     await click('[data-act="inspect-idea"]');
     await click('[data-act="save-idea"]');
     await page.locator('#drawer').waitFor({ state: 'hidden' });
-    await nav('queue');
-    await fit('queue');
+    await nav('inbox');
+    await fit('inbox');
+    await page.locator('#drafts').getByText('AEO drafts').waitFor();
+    await page.locator('.notice').getByText('did worse after an edit').waitFor();
+    await accessible('inbox');
+    // Demo has actions off: a decision opens the guide to turn them on, and nothing is sent.
+    await click('#drafts [data-act="ask"]');
+    await page.locator('#detail').getByText('WCC_ACTIONS_TOKEN').waitFor();
+    await page.keyboard.press('Escape');
     await click('[data-act="task"]');
     await page.locator('#state').selectOption('dismissed');
     await page.locator('#note').fill('Rehearsal complete');

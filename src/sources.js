@@ -14,6 +14,7 @@ import {
 } from './registry.js';
 import { summary } from './signals.js';
 import { radarData } from './radar.js';
+import { inboxData } from './inbox.js';
 import { stmt, one, run } from './store.js';
 const PUBLIC = 'https://raw.githubusercontent.com/';
 const API = 'https://api.github.com/repos/';
@@ -219,7 +220,14 @@ export async function engineData(env, engine, t = now()) {
       ? pulls
           .slice(0, 20)
           .filter((p) => int(p.number))
-          .map((p) => ({ number: p.number, title: clip(p.title, 100), draft: !!p.draft }))
+          .map((p) => ({
+            number: p.number,
+            title: clip(p.title, 100),
+            draft: !!p.draft,
+            author: clip(p.user?.login, 40),
+            bot: p.user?.type === 'Bot',
+            updated: iso(p.updated_at),
+          }))
       : null,
   };
 }
@@ -243,15 +251,16 @@ export async function siteData(env, site, ref, t) {
 // One source read straight from GitHub. `pin` is an aeo-optimization commit shared by the site
 // readers; any other value is ignored and the current main head is used.
 export async function load(env, key, t = now(), pin = null) {
-  check(CORE.includes(key) || safeEngine(key) || key === 'radar', 400, 'Unknown data source.');
+  check(CORE.includes(key) || safeEngine(key) || key === 'radar' || key === 'inbox', 400, 'Unknown data source.');
   if (safeEngine(key)) return engineData(env, byId[key], t);
   if (key === 'radar') return radarData(env, t);
+  if (key === 'inbox') return inboxData(env, t);
   return siteData(env, key, sha(pin) || (await getHead(env, byId.aeo)).head, t);
 }
 export async function sync(db, env, key, t = now()) {
-  check(CORE.includes(key) || safeEngine(key) || key === 'radar', 400, 'Unknown data source.');
+  check(CORE.includes(key) || safeEngine(key) || key === 'radar' || key === 'inbox', 400, 'Unknown data source.');
   const engine = safeEngine(key),
-    ttl = key === 'radar' ? 300 : engine ? 900 : 3600,
+    ttl = key === 'radar' || key === 'inbox' ? 300 : engine ? 900 : 3600,
     token = id();
   const cached = await one(db, 'SELECT * FROM source WHERE k=?', key);
   if (cached?.busy > t) return { key, status: 'busy' };
@@ -270,7 +279,7 @@ export async function sync(db, env, key, t = now()) {
   if (!gate) return { key, status: 'busy' };
   try {
     let pin = null;
-    if (!engine && key !== 'radar') {
+    if (!engine && key !== 'radar' && key !== 'inbox') {
       const row = await one(db, "SELECT body,stamp,problem FROM source WHERE k='aeo'");
       pin = row?.body && !row.problem && row.stamp > t - 3600 ? JSON.parse(row.body).head : null;
     }

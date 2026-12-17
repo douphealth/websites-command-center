@@ -53,6 +53,12 @@ export async function cleanup(db, t = now()) {
     stmt(db, 'DELETE FROM throttle WHERE until<=?', t),
     stmt(db, 'DELETE FROM tickets WHERE expires<=?', t - 3600),
     stmt(db, 'DELETE FROM history WHERE stamp<?', t - 180 * 86400),
+    // Inbox decisions (comments, page actions) need no record past a month; workflow pauses stay.
+    stmt(
+      db,
+      "DELETE FROM commands WHERE (target LIKE 'aeo/issue/%' OR target LIKE 'ace/control:%') AND state NOT IN ('sending','unknown') AND stamp<?",
+      t - 30 * 86400,
+    ),
   ]);
 }
 export async function snapshot(db) {
