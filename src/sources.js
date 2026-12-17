@@ -240,6 +240,14 @@ export async function siteData(env, site, ref, t) {
   check(meta || geo || index || overlap, 502, 'No report could be verified at this revision.');
   return { ...summary({ meta, daily, pages, index, geo, overlap, queries, priorQueries }, site, t), ref };
 }
+// One source read straight from GitHub. `pin` is an aeo-optimization commit shared by the site
+// readers; any other value is ignored and the current main head is used.
+export async function load(env, key, t = now(), pin = null) {
+  check(CORE.includes(key) || safeEngine(key) || key === 'radar', 400, 'Unknown data source.');
+  if (safeEngine(key)) return engineData(env, byId[key], t);
+  if (key === 'radar') return radarData(env, t);
+  return siteData(env, key, sha(pin) || (await getHead(env, byId.aeo)).head, t);
+}
 export async function sync(db, env, key, t = now()) {
   check(CORE.includes(key) || safeEngine(key) || key === 'radar', 400, 'Unknown data source.');
   const engine = safeEngine(key),
@@ -261,15 +269,12 @@ export async function sync(db, env, key, t = now()) {
   );
   if (!gate) return { key, status: 'busy' };
   try {
-    let value;
-    if (engine) value = await engineData(env, byId[key], t);
-    else if (key === 'radar') value = await radarData(env, t);
-    else {
+    let pin = null;
+    if (!engine && key !== 'radar') {
       const row = await one(db, "SELECT body,stamp,problem FROM source WHERE k='aeo'");
-      const pin = row?.body && !row.problem && row.stamp > t - 3600 ? JSON.parse(row.body).head : null;
-      const ref = sha(pin) || (await getHead(env, byId.aeo)).head;
-      value = await siteData(env, key, ref, t);
+      pin = row?.body && !row.problem && row.stamp > t - 3600 ? JSON.parse(row.body).head : null;
     }
+    const value = await load(env, key, t, pin);
     await run(
       db,
       'UPDATE source SET body=?,stamp=?,problem=NULL,busy=0,retry=0 WHERE k=? AND sync_id=?',

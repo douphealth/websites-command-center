@@ -62,6 +62,11 @@ try {
       const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       if (over > 1) errors.push(width + ' ' + label + ' overflow:' + over);
     };
+    // A signed session survives a reload: no key is asked again on this device.
+    await page.reload();
+    await page.locator('#shell').waitFor();
+    assert.ok(await page.locator('#login').isHidden());
+    assert.ok(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('wcc-sources-v1') || '{}')).length > 0));
     await page.screenshot({ path: 'dashboard-' + width + '.png', fullPage: true });
     await fit('overview');
     await page.locator('.callout').getByText('Failing on main').waitFor();

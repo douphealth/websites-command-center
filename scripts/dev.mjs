@@ -15,6 +15,14 @@ const env = { DB, WCC_ORIGIN: base, WCC_ADMIN_KEY: key };
 // Optional local read token (never a deployment secret here): avoids the 60/hour public limit.
 if (!demo && process.env.GITHUB_READ_TOKEN) env.GITHUB_READ_TOKEN = process.env.GITHUB_READ_TOKEN;
 if (demo) await seed(DB);
+// `--d1-quota` rehearses Cloudflare's spent free-tier quota: every D1 call fails as it does in production.
+if (process.argv.includes('--d1-quota')) {
+  const fail = async () => {
+    throw new Error('D1_ERROR', { cause: new Error("Your account has exceeded D1's free tier daily row read limit") });
+  };
+  const statement = { bind: () => statement, first: fail, all: fail, run: fail };
+  env.DB = { prepare: () => statement, batch: fail };
+}
 const formats = {
   html: 'text/html',
   js: 'text/javascript',
