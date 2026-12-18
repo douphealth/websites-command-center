@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { engineData, health } from '../src/sources.js';
+import { coordReport, engineData, health } from '../src/sources.js';
 import { byId } from '../src/registry.js';
 
 const T = 1_800_000_000,
@@ -95,4 +95,76 @@ test('without a read token only registered workflows are read', async (t) => {
   assert.equal(v.flows[0].health, 'failing');
   assert.equal(v.flows[1].health, 'none');
   assert.ok(!seen.some((p) => p.includes('coord-publish')));
+});
+
+test('AEO’s coordination report keeps only its verdicts on locks and Index Engine claims', () => {
+  assert.equal(coordReport(null), null);
+  assert.deepEqual(
+    coordReport({
+      checked: '2026-12-17',
+      secrets_in_this_run: ['AEO_BYPASS_TOKEN'],
+      shared_locks: {
+        mode: 'observe',
+        configured: false,
+        writes: 322,
+        locked_writes: 0,
+        ready: false,
+        gaps: ['AEO_LOCKS_URL is not set', 'b', 'c', 'd'],
+      },
+      index_engine: {
+        'gearuptofit.com': 'Index Engine claims: published (updated 2026-12-17); doing on this site: nothing',
+        'frenchyfab.com': 'Index Engine claims: not published',
+        'evil.example': 'Index Engine claims: published',
+        'mysticaldigits.com': 42,
+      },
+    }),
+    {
+      checked: '2026-12-17',
+      locks: { mode: 'observe', configured: false, ready: false, writes: 322, locked: 0, gaps: ['AEO_LOCKS_URL is not set', 'b', 'c'] },
+      claims: { sites: 2, published: 1, note: 'Index Engine claims: not published' },
+    },
+  );
+  const odd = coordReport({ checked: '<b>', shared_locks: { mode: 'weird', ready: 'yes' }, index_engine: [] });
+  assert.equal(odd.checked, null);
+  assert.equal(odd.locks.mode, null);
+  assert.equal(odd.locks.ready, false);
+  assert.equal(odd.claims, null);
+});
+
+test('a failure without a failure-level note names the failed step and drops runner noise', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url);
+    if (u.host === 'raw.githubusercontent.com') return new Response('missing', { status: 404 });
+    if (u.pathname.endsWith('/commits')) return Response.json([{ sha: head, commit: { committer: { date: at(T) } } }]);
+    if (u.pathname.endsWith('/actions/workflows'))
+      return Response.json({ workflows: [{ id: 1, name: 'Guard', path: '.github/workflows/ci.yml', state: 'active' }] });
+    if (/\/actions\/workflows\/[\w.-]+\/runs$/.test(u.pathname)) return Response.json({ workflow_runs: [run(7, 'failure')] });
+    if (/\/actions\/runs\/7\/jobs$/.test(u.pathname))
+      return Response.json({
+        jobs: [
+          {
+            id: 70,
+            conclusion: 'failure',
+            steps: [
+              { name: 'Check out', conclusion: 'success' },
+              { name: 'Remove\u0007 expiring content', conclusion: 'failure' },
+              { name: 'Report', conclusion: 'skipped' },
+            ],
+          },
+        ],
+      });
+    if (u.pathname.endsWith('/check-runs/70/annotations'))
+      return Response.json([
+        { annotation_level: 'failure', message: 'Process completed with exit code 1.' },
+        { annotation_level: 'warning', message: 'Node.js 20 is deprecated. The following actions target Node.js 20' },
+        { annotation_level: 'warning', message: 'Sweep stopped early.' },
+      ]);
+    if (u.pathname.endsWith('/pulls')) return Response.json([]);
+    return new Response('missing', { status: 404 });
+  });
+  const v = await engineData({ GITHUB_READ_TOKEN: 'read' }, byId.index, T);
+  assert.deepEqual(v.flows.find((f) => f.file === 'ci.yml').reasons, [
+    'Failed step: Remove  expiring content',
+    'Sweep stopped early.',
+  ]);
 });

@@ -139,3 +139,32 @@ test('untrusted report text is escaped and only selected operational fields are 
   assert.ok(!JSON.stringify(x).includes('private'));
   assert.equal(runSummary({ id: 'not-numeric' }), null);
 });
+
+test('the CSV fast path matches the quoted path, including CRLF, stray CR and multi-line cells', () => {
+  assert.deepEqual(csv('a,b\r\n1,2\r\n"x,\r\ny",3\r\n4\r,5\r\n\r\n'), [
+    { a: '1', b: '2' },
+    { a: 'x,\r\ny', b: '3' },
+    { a: '4', b: '5' },
+  ]);
+  assert.deepEqual(csv('\uFEFFa,b\n1,2,3\n4\nab"c,d"e,6'), [{ a: 'abc,de', b: '6' }]);
+  assert.deepEqual(csv('a,a\n1,2'), []);
+  assert.deepEqual(csv(null), []);
+});
+test('query comparisons keep the largest pairs in a stable order and cap the list', () => {
+  const head = 'page,query,clicks,impressions,position\n';
+  const rows = [
+    [url, 'a', 1, 50],
+    [url, 'b', 2, 90],
+    [url + '/', 'c', 0, 90],
+    [url, 'd', 5, 90],
+    [url, 'e', 0, 10],
+    ['https://elsewhere.example/x', 'f', 0, 999],
+  ];
+  const text = head + rows.map(([p, q, c, i]) => [p, q, c, i, 3].join(',')).join('\n');
+  // Ties on impressions fall back to clicks, then to file order; the off-site row is ignored.
+  assert.deepEqual(matchQueries(text, '', site).map((r) => r.q), ['d', 'b', 'c', 'a', 'e']);
+  assert.deepEqual(matchQueries(text, '', site, 2).map((r) => r.q), ['d', 'b']);
+  const prior = head + url + ',b,1,40,5\n' + url + ',d,0,30,6\n' + url + '/,d,0,30,6';
+  // A pair that appears twice in the prior window is ambiguous, so it has no prior.
+  assert.deepEqual(matchQueries(text, prior, site, 2).map((r) => r.prior), [null, { clicks: 1, impressions: 40, position: 5 }]);
+});

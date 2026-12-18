@@ -69,6 +69,29 @@ GitHub starts scheduled runs late or drops them, so the radar uses actual run in
 
 View status and operational evidence separately. A green CI badge does not prove a deployment or a working runner. The allowlist is in [src/registry.js](src/registry.js), not browser-supplied. While the page is open and visible, any source past its refresh window is re-read in the background (the Inbox and radar every 5 minutes, engine metadata every 15, website reports hourly); **Sync data** refreshes everything at once. There is no server-side recurring job. Public quotas may require an authenticated read token. [Measurement rules](docs/evidence.md).
 
+## Hands-off setup
+
+The engines already run on their own GitHub schedules; this dashboard watches them and takes decisions to them. What still keeps them from coordinating without you is four owner-only settings, each a credential that only the owner can create. The Overview's **Hands-off setup** panel checks each one against evidence, not settings: AEO's own coordination report (`data/connections.json`: its lock mode and whether it reads Index Engine's claims per site), Index Engine's "Publish coordination claims" runs, and this deployment's configuration. A step turns green only once it has landed.
+
+| Step | Where | What it fixes |
+| --- | --- | --- |
+| 1. Index Engine claims | `douphealth/index-engine` secrets `DASHBOARD_URL`, `ENGINE_TOKEN` (values in the PC's `Index-Engine-Dashboard.json`) | AEO learns which pages Index Engine is working on before it changes them |
+| 2. AEO shared locks | `douphealth/aeo-optimization` secrets `AEO_LOCKS_TOKEN` (fine-grained, Contents read/write on `amazon-optimization` only) and `AEO_LOCKS_URL` = `github://douphealth/amazon-optimization@ace-locks` | AEO takes the same page locks as ACE, so ACE stops editing a page AEO holds. AEO stays in `observe` (no save blocked) until its report says ready; only then set `AEO_SHARED_LOCKS=enforce`. Never set `enforce` without the token: AEO then refuses every save |
+| 3. Read token | Cloudflare secret `GITHUB_READ_TOKEN` | Reliable syncs and every workflow checked |
+| 4. Inbox buttons | Cloudflare `WCC_ENABLE_ACTIONS=yes` and `WCC_ACTIONS_TOKEN` | Approve, reject, undo and rebuild act from the Inbox |
+
+Steps 1 and 2 are scripted. On the PC that runs Index Engine, with `gh` signed in as the owner:
+
+```powershell
+pwsh -File scripts/setup-autonomy.ps1           # report only, changes nothing
+pwsh -File scripts/setup-autonomy.ps1 -Apply    # asks before each missing step
+pwsh -File scripts/setup-autonomy.ps1 -Enforce  # later: enforce locks, only if AEO reports ready
+```
+
+The script refuses step 1 while the PC's Index Engine lacks the data-only updater, proves the lock token can write (an unreferenced blob: no commit, branch or workflow run) before storing it, and passes tokens through standard input, never the command line, a log or a file. Step 3 and 4 values live in the Cloudflare account that hosts the dashboard; the script prints them with pre-filled token links.
+
+**Still yours by design:** AEO drafts that add new facts, or touch health, safety, money or product pages, wait for your fact check (**Approve all** in the Inbox). AEO applies its technical fixes on its own.
+
 ## Run locally
 
 Node 24. No production package installation or database server is needed.

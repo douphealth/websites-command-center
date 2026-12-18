@@ -70,6 +70,10 @@ try {
     await page.screenshot({ path: 'dashboard-' + width + '.png', fullPage: true });
     await fit('overview');
     await page.locator('.callout').getByText('Failing on main').waitFor();
+    // Hands-off setup reads the synthetic AEO report: locks in observe (collecting evidence), claims on 7 of 9 sites.
+    const handsOff = page.locator('.hands-off');
+    await handsOff.getByText('Collecting evidence').waitFor();
+    await handsOff.getByText('7 of 9 sites published', { exact: false }).waitFor();
     await accessible('overview');
     await click('[data-act="metric"][data-value=impressions]');
     await click('[data-act="span"][data-value="7"]');
