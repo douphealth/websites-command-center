@@ -270,7 +270,8 @@ async function sync(only, quiet = false) {
     async function worker() {
       while (data && index < keys.length) await collect(keys[index++]);
     }
-    await Promise.all([worker(), worker(), worker()]);
+    // Four at a time: each engine read fans out to up to 16 GitHub requests, and GitHub allows 100 concurrent.
+    await Promise.all([worker(), worker(), worker(), worker()]);
     if (data) {
       await reload();
       if (!quiet || failed)

@@ -1,13 +1,29 @@
 import { CORE, DAY, check, clip, finite, int, publicUrl } from './registry.js';
 
 // No spreadsheet inference: blank cells, invalid numbers and omitted dates stay unknown.
-export function csv(text) {
-  if (typeof text !== 'string') return [];
+// Rows as arrays plus their header, so large exports need no per-row objects. null if unparseable.
+function table(text) {
+  if (typeof text !== 'string') return null;
   const records = [],
     row = [];
   let cell = '',
     quoted = false;
   for (let i = 0; i <= text.length; i++) {
+    // Fast path: a record with no quote character is split in one step. Building cells one
+    // character at a time cost several ms of CPU on large Search Console exports.
+    if (!quoted && !cell && !row.length) {
+      let end = text.indexOf('\n', i);
+      if (end < 0) end = text.length;
+      let line = text.slice(i, end);
+      if (!line.includes('"')) {
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        const cells = line.split(',');
+        if (line.includes('\r')) for (let k = 0; k < cells.length; k++) cells[k] = cells[k].replace(/\r$/, '');
+        if (cells.some(Boolean)) records.push(cells);
+        i = end;
+        continue;
+      }
+    }
     const c = text[i] ?? '\n';
     if (c === '"' && quoted && text[i + 1] === '"') {
       cell += '"';
@@ -27,22 +43,30 @@ export function csv(text) {
       }
     } else cell += c;
   }
-  if (quoted) return [];
+  if (quoted) return null;
   const header = records.shift()?.map((s) => s.trim().replace(/^\uFEFF/, '')) || [];
-  if (new Set(header).size !== header.length) return [];
-  return records
-    .filter((r) => r.length === header.length)
-    .map((r) => Object.fromEntries(header.map((h, i) => [h, r[i]])));
+  if (new Set(header).size !== header.length) return null;
+  return { header, rows: records.filter((r) => r.length === header.length) };
+}
+export function csv(text) {
+  const t = table(text);
+  return t ? t.rows.map((r) => Object.fromEntries(t.header.map((h, i) => [h, r[i]]))) : [];
 }
 const num = (v) => (typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v) ? finite(Number(v)) : null);
 const count = (v) => int(num(v));
-export const day = (d) =>
-  typeof d === 'string' &&
-  /^\d{4}-\d{2}-\d{2}$/.test(d) &&
-  Number.isFinite(Date.parse(d)) &&
-  new Date(d).toISOString().slice(0, 10) === d
-    ? d
-    : null;
+const isDay = (d) =>
+  /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
+// Reports repeat the same few hundred dates thousands of times: each is checked once.
+const days = new Map();
+export const day = (d) => {
+  if (typeof d !== 'string' || d.length !== 10) return null;
+  let ok = days.get(d);
+  if (ok === undefined) {
+    if (days.size >= 4096) days.clear();
+    days.set(d, (ok = isDay(d)));
+  }
+  return ok ? d : null;
+};
 export const dateAt = (d, offset = 0) =>
   new Date(Date.parse(d) + offset * 86400000).toISOString().slice(0, 10);
 export const age = (d, t) => (day(d) ? Math.floor(t / DAY) - Date.parse(d) / 86400000 : Infinity);
@@ -84,41 +108,63 @@ export function windowOf(rows, end, n) {
 // Compare only an identical canonical landing-page / query pair across adjacent windows.
 // Excluded or anonymised rows cannot be treated as zero impressions or clicks.
 export function matchQueries(raw, priorRaw, site, limit = 8) {
-  const grouped = (raw) => {
-    const unique = new Map();
-    for (const p of csv(raw)) {
-      const url = publicUrl(p.page, site),
-        q = clip(p.query, 160).trim(),
-        impressions = count(p.impressions),
-        clicks = count(p.clicks),
-        position = num(p.position);
-      if (
-        !url ||
-        !q ||
-        p.query.length > 160 ||
-        !impressions ||
-        clicks === null ||
-        clicks > impressions ||
-        !(position > 0)
-      )
-        continue;
-      const k = JSON.stringify([url, q]);
+  // Thousands of query rows share a few hundred pages: canonicalize each page once. Parsing every
+  // row's URL again took ~40 ms of CPU on the largest site, four times a free Worker's limit.
+  const urls = new Map();
+  const urlOf = (page) => {
+    let u = urls.get(page);
+    if (u === undefined) urls.set(page, (u = publicUrl(page, site)));
+    return u;
+  };
+  // `wanted` (query → pages) limits the prior window to the pairs that are shown.
+  const grouped = (raw, wanted = null) => {
+    const unique = new Map(),
+      t = table(raw);
+    if (!t) return unique;
+    const [page, query, shown, clicked, rank] = ['page', 'query', 'impressions', 'clicks', 'position'].map((h) =>
+      t.header.indexOf(h),
+    );
+    for (const r of t.rows) {
+      const text = r[query],
+        q = clip(text, 160).trim();
+      if (!q || text.length > 160 || (wanted && !wanted.has(q))) continue;
+      const url = urlOf(r[page]);
+      if (!url) continue;
+      // Neither part can contain a newline: clip() blanks control characters in the query.
+      const k = url + '\n' + q;
+      if (wanted && !wanted.get(q).has(url)) continue;
+      const impressions = count(r[shown]),
+        clicks = count(r[clicked]),
+        position = num(r[rank]);
+      if (!impressions || clicks === null || clicks > impressions || !(position > 0)) continue;
       unique.set(k, unique.has(k) ? null : { url, q, impressions, clicks, position });
     }
     return unique;
   };
-  const previous = grouped(priorRaw);
-  return [...grouped(raw)]
-    .filter(([k, r]) => r)
-    .map(([k, r]) => {
-      const p = previous.get(k);
-      return {
-        ...r,
-        prior: p ? { clicks: p.clicks, impressions: p.impressions, position: p.position } : null,
-      };
-    })
-    .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks)
-    .slice(0, limit);
+  // The `limit` largest pairs by impressions, then clicks; ties keep file order (a stable sort).
+  const top = [];
+  for (const entry of grouped(raw)) {
+    const r = entry[1];
+    if (!r) continue;
+    let i = top.length;
+    while (
+      i > 0 &&
+      (r.impressions > top[i - 1][1].impressions ||
+        (r.impressions === top[i - 1][1].impressions && r.clicks > top[i - 1][1].clicks))
+    )
+      i--;
+    if (i < limit) {
+      top.splice(i, 0, entry);
+      if (top.length > limit) top.pop();
+    }
+  }
+  const wanted = new Map();
+  for (const [, r] of top) wanted.set(r.q, (wanted.get(r.q) || new Set()).add(r.url));
+  const previous = grouped(priorRaw, wanted);
+  return top.map(([k, r]) => {
+    const p = previous.get(k);
+    return { ...r, prior: p ? { clicks: p.clicks, impressions: p.impressions, position: p.position } : null };
+  });
 }
 export function summary(data, site, t) {
   check(CORE.includes(site));

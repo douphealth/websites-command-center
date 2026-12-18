@@ -130,3 +130,41 @@ test('AEO’s coordination report keeps only its verdicts on locks and Index Eng
   assert.equal(odd.locks.ready, false);
   assert.equal(odd.claims, null);
 });
+
+test('a failure without a failure-level note names the failed step and drops runner noise', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url);
+    if (u.host === 'raw.githubusercontent.com') return new Response('missing', { status: 404 });
+    if (u.pathname.endsWith('/commits')) return Response.json([{ sha: head, commit: { committer: { date: at(T) } } }]);
+    if (u.pathname.endsWith('/actions/workflows'))
+      return Response.json({ workflows: [{ id: 1, name: 'Guard', path: '.github/workflows/ci.yml', state: 'active' }] });
+    if (/\/actions\/workflows\/[\w.-]+\/runs$/.test(u.pathname)) return Response.json({ workflow_runs: [run(7, 'failure')] });
+    if (/\/actions\/runs\/7\/jobs$/.test(u.pathname))
+      return Response.json({
+        jobs: [
+          {
+            id: 70,
+            conclusion: 'failure',
+            steps: [
+              { name: 'Check out', conclusion: 'success' },
+              { name: 'Remove\u0007 expiring content', conclusion: 'failure' },
+              { name: 'Report', conclusion: 'skipped' },
+            ],
+          },
+        ],
+      });
+    if (u.pathname.endsWith('/check-runs/70/annotations'))
+      return Response.json([
+        { annotation_level: 'failure', message: 'Process completed with exit code 1.' },
+        { annotation_level: 'warning', message: 'Node.js 20 is deprecated. The following actions target Node.js 20' },
+        { annotation_level: 'warning', message: 'Sweep stopped early.' },
+      ]);
+    if (u.pathname.endsWith('/pulls')) return Response.json([]);
+    return new Response('missing', { status: 404 });
+  });
+  const v = await engineData({ GITHUB_READ_TOKEN: 'read' }, byId.index, T);
+  assert.deepEqual(v.flows.find((f) => f.file === 'ci.yml').reasons, [
+    'Failed step: Remove  expiring content',
+    'Sweep stopped early.',
+  ]);
+});

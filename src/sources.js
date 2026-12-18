@@ -190,12 +190,17 @@ async function reasons(env, engine, runId) {
   if (!job) return [];
   const notes = await github(env, engine, 'check-runs/' + job.id + '/annotations?per_page=20');
   const rank = { failure: 0, warning: 1, notice: 2 };
-  return (Array.isArray(notes) ? notes : [])
-    .filter((n) => typeof n?.message === 'string' && !/^Process completed with exit code \d+\.?$/.test(n.message))
-    .sort((a, b) => (rank[a.annotation_level] ?? 3) - (rank[b.annotation_level] ?? 3))
-    .slice(0, 2)
-    .map((n) => clip(n.message, 240));
+  const kept = (Array.isArray(notes) ? notes : [])
+    .filter((n) => typeof n?.message === 'string' && !NOISE.test(n.message))
+    .sort((a, b) => (rank[a.annotation_level] ?? 3) - (rank[b.annotation_level] ?? 3));
+  // Without a failure-level note, the failed step's name leads: it says which stage broke.
+  const step = (Array.isArray(job.steps) ? job.steps : []).find((s) => FAILED.includes(s?.conclusion));
+  const lead =
+    step?.name && !kept.some((n) => n.annotation_level === 'failure') ? ['Failed step: ' + clip(step.name, 200)] : [];
+  return [...lead, ...kept.map((n) => clip(n.message, 240))].slice(0, 2);
 }
+// GitHub's own notes that never explain a failure: the bare exit code and runner deprecation notices.
+const NOISE = /^Process completed with exit code \d+\.?$|Node\.js \d+ (?:is|are) deprecated|forced to run on Node\.js/;
 export async function engineData(env, engine, t = now()) {
   const { head, committed } = await getHead(env, engine);
   // Without a read token, GitHub's anonymous 60/hour limit is shared by everyone on the same
