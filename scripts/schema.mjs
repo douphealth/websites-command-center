@@ -1,2 +1,2 @@
-import { ddl } from '../src/store.js';
-console.log(ddl.join(';\n') + ';');
+import { ddl, readSaving } from '../src/store.js';
+console.log([...ddl, ...readSaving].join(';\n') + ';');

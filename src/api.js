@@ -265,7 +265,7 @@ async function dispatch(request, env) {
       snapshotData = EMPTY;
     if (!storage)
       try {
-        snapshotData = await snapshot(db);
+        snapshotData = await snapshot(db, request.headers.get('x-wcc-have'), t);
       } catch (e) {
         storage = e;
       }

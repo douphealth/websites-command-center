@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "runtime": "node runtime.mjs",
+    "reads": "node reads.mjs",
     "browser": "node browser.mjs"
   },
   "devDependencies": {

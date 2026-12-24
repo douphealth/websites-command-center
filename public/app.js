@@ -17,6 +17,10 @@ import {
   change,
   collective,
   trend,
+  STATE_EVERY,
+  applyState,
+  limitEnd,
+  limitText,
 } from './view.js';
 const $ = (s) => document.querySelector(s);
 const PAGES = {
@@ -38,6 +42,9 @@ const title = {
 // The old review-queue address opens the Inbox, where that queue now lives.
 const pageOf = (k) => (k === 'queue' ? 'inbox' : Object.hasOwn(PAGES, k) ? k : 'overview');
 let data = null,
+  base = null, // the last state answer as the server gave it, before this browser's own copies are merged in
+  asked = 0,
+  limited = 0, // until then (ms) the page asks nothing by itself: the daily database limit is used up
   page = 'overview',
   span = 28,
   metric = 'clicks',
@@ -101,7 +108,7 @@ function toast(message) {
   timer = setTimeout(() => ($('#toast').hidden = true), 5600);
 }
 function lock() {
-  data = null;
+  data = base = null;
   close();
   $('#rail').classList.remove('open');
   $('#menu').setAttribute('aria-expanded', 'false');
@@ -120,7 +127,11 @@ async function request(path, body) {
   const r = await fetch(
     '/api/' + path,
     body === undefined
-      ? { cache: 'no-store' }
+      ? {
+          cache: 'no-store',
+          // The version already on this page: the server then reads and sends only what changed.
+          ...(path === 'state' && base?.version ? { headers: { 'X-WCC-Have': base.version } } : {}),
+        }
       : {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-WCC-Request': 'owner' },
@@ -132,7 +143,9 @@ async function request(path, body) {
     .json()
     .catch(() => ({ error: 'Pages Functions are unavailable. Check your build and bindings.' }));
   if (r.status === 401 && path !== 'login') lock();
-  if (result.code === 'D1_DAILY_QUOTA_EXCEEDED' && Number.isFinite(Date.parse(result.retryAt))) {
+  if (limitEnd(result)) {
+    limited = limitEnd(result);
+    if (data) render();
     throw new Error(result.error + ' Try again after ' + stamp(result.retryAt) + ' (your local time).');
   }
   if (!r.ok || result.error) throw new Error(result.error || 'Request failed.');
@@ -169,9 +182,13 @@ function merged(server, keys) {
 }
 const storageDown = () => data && data.storage && !data.storage.ok;
 async function reload() {
-  const state = await request('state');
-  state.sources = merged(state.sources, [...state.engines.map((e) => e.id), ...state.core, ...SHARED]);
-  data = state;
+  base = applyState(base, await request('state'));
+  asked = now();
+  limited = limitEnd(base.storage);
+  data = {
+    ...base,
+    sources: merged(base.sources, [...base.engines.map((e) => e.id), ...base.core, ...SHARED]),
+  };
   keep();
   $('#login').hidden = true;
   $('#shell').hidden = false;
@@ -342,14 +359,14 @@ function render() {
     (data.demo
       ? '<div class="callout amber">Isolated demo · all numbers are simulated · external writes disabled</div>'
       : '') +
-    (storageDown()
+    (Date.now() < limited || storageDown()
       ? '<div class="callout amber">' +
         icon('history', 17) +
         '<span>' +
-        (data.storage.code === 'D1_DAILY_QUOTA_EXCEEDED'
-          ? 'Cloudflare’s free daily database limit is used up until ' + stamp(data.storage.retryAt) + '.'
-          : 'The database is unavailable right now.') +
-        ' You are seeing live GitHub data and this browser’s last copy. Holds, review queue and GitHub actions return when it resets.</span></div>'
+        (Date.now() < limited
+          ? limitText(limited)
+          : 'The database is unavailable right now. You are seeing live GitHub data and this browser’s last copy. Holds, review queue and GitHub actions return when it resets.') +
+        '</span></div>'
       : '') +
     (gated('all')
       ? '<div class="callout amber">New hub reservations are paused. Work already started and independent jobs may still run.</div>'
@@ -2216,19 +2233,22 @@ window.addEventListener('pageshow', (e) => {
   if (e.persisted) location.reload();
 });
 document.addEventListener('visibilitychange', () => {
-  if (data && document.visibilityState === 'visible' && !drawer.open) {
+  if (data && document.visibilityState === 'visible' && !drawer.open && Date.now() >= limited) {
     reload().catch(fail);
   }
 });
+// Only a visible page asks. Every minute it re-reads the sources that are due; every second minute it also checks
+// the server for changes. During the daily database limit it asks nothing until 00:00 UTC, then carries on.
 setInterval(() => {
   if (
     data &&
+    Date.now() >= limited &&
     document.visibilityState === 'visible' &&
     !drawer.open &&
     !syncing &&
     !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
   )
-    reload()
+    (now() - asked >= STATE_EVERY - 5 ? reload() : Promise.resolve())
       .then(freshen)
       .catch(fail);
 }, 60000);
