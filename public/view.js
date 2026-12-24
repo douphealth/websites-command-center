@@ -60,6 +60,20 @@ export const stamp = (v) =>
       })
     : 'No observation';
 export const now = () => Math.floor(Date.now() / 1000);
+// An open, visible page checks for changes every two minutes; each source keeps its own refresh window.
+export const STATE_EVERY = 120;
+// A state answer names the parts that did not change (`keep`) and marks history as additions; the rest replaces.
+export function applyState(base, { keep = [], historyAfter, ...state }) {
+  for (const k of keep) state[k] = base[k];
+  if (historyAfter !== undefined) state.history = [...state.history, ...base.history].slice(0, 120);
+  return state;
+}
+// Cloudflare's daily database limit: when it lifts (ms), or 0 when the answer does not report it.
+export const limitEnd = (x) => (x?.code === 'D1_DAILY_QUOTA_EXCEEDED' && Date.parse(x.retryAt)) || 0;
+export const limitText = (end) =>
+  'Cloudflare’s free daily database limit is used up, so this page has stopped asking until 00:00 UTC (' +
+  stamp(end / 1000) +
+  ' your time); Sync data still reads GitHub live, and holds, the review queue and GitHub actions return then.';
 export const fresh = (d, limit = 7) => {
   const a = Math.floor(Date.now() / 86400000) - Date.parse(d) / 86400000;
   return a >= 0 && a <= limit;

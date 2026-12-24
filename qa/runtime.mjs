@@ -116,12 +116,12 @@ const mf = new Miniflare(
   }),
 );
 let cookie = '';
-async function call(path, body, engine) {
+async function call(path, body, engine, have) {
   const headers = {
     'Content-Type': 'application/json',
     ...(engine
       ? { 'X-WCC-Engine': engine, Authorization: 'Bearer ' + keys[engine] }
-      : { Origin: origin, 'x-wcc-request': 'owner', Cookie: cookie }),
+      : { Origin: origin, 'x-wcc-request': 'owner', Cookie: cookie, ...(have ? { 'X-WCC-Have': have } : {}) }),
   };
   const r = await mf.dispatchFetch(origin + '/api/' + path, {
     method: body ? 'POST' : 'GET',
@@ -136,7 +136,10 @@ async function call(path, body, engine) {
 async function check() {
   assert.equal((await call('state')).status, 401);
   assert.equal((await call('login', { key })).status, 200);
-  assert.equal((await call('state')).engines.length, 6);
+  // Several first page reads at once: each may run the one-time read-saving step; all agree on one version.
+  const first = await Promise.all(Array.from({ length: 5 }, () => call('state')));
+  assert.ok(first.every((s) => s.engines.length === 6 && s.version && s.version === first[0].version));
+  assert.ok((await call('state', null, null, first[0].version)).keep.includes('sources'));
   assert.equal((await call('sync', { key: 'index' })).status, 'updated');
   assert.equal((await call('sync', { key: 'radar' })).status, 'updated');
   assert.equal((await call('sync', { key: 'inbox' })).status, 'updated');
@@ -204,6 +207,9 @@ async function check() {
     ['verified', 'begin', 'reserve'],
   );
   assert.equal((await call('gate', { name: 'all', memo: 'test', hold: true })).status, 200);
+  const held = await call('state', null, null, state.version);
+  assert.deepEqual([held.gates.map((g) => g.name), held.history.map((h) => h.action)], [['all'], ['hold']]);
+  assert.ok(held.keep.includes('sources') && held.keep.includes('ops'));
   assert.equal(
     (await call('coordinate', { ...winner.body, requestId: crypto.randomUUID() }, winner.engine)).status,
     423,
